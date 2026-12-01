@@ -1,4 +1,4 @@
-"""Package setup for diarizers v1.2.0."""
+"""Package setup for diarizers v1.3.0."""
 
 from setuptools import find_packages
 from setuptools import setup
@@ -17,6 +17,9 @@ INSTALL_REQUIRES = [
 ]
 
 EXTRAS_REQUIRE = {
+    "align": [
+        "qwen-asr>=0.0.6",
+    ],
     "llm": [
         "llama-cpp-python>=0.2.80",
         "transformers>=5.0.0",
@@ -25,6 +28,11 @@ EXTRAS_REQUIRE = {
         "datasets>=2.16.0",
     ],
     "audio": [
+        "scikit-learn>=1.2.0",
+    ],
+    "all": [
+        "qwen-asr>=0.0.6",
+        "llama-cpp-python>=0.2.80",
         "scikit-learn>=1.2.0",
     ],
     "dev": [
@@ -39,16 +47,16 @@ EXTRAS_REQUIRE = {
 
 setup(
     name="diarizers",
-    version="1.2.0",
+    version="1.3.0",
     description=(
-        "Unified Open-Source ASR, Speaker Diarization, and DiarizationLM "
-        "Post-Processing Pipeline"
+        "Unified Open-Source ASR, Forced Alignment, Speaker Diarization, "
+        "and DiarizationLM Post-Processing Pipeline"
     ),
     long_description=LONG_DESCRIPTION,
     long_description_content_type="text/markdown",
     keywords=(
-        "speech recognition, speaker diarization, diarizationlm, llm, "
-        "whisper, ecapa-tdnn, spectral clustering, gemma"
+        "speech recognition, speaker diarization, forced alignment, "
+        "diarizationlm, der, jer, wder, whisper, qwen3, gemma"
     ),
     license="Apache-2.0",
     author="Kamil Akesbi, Quan Wang, Sanchit Gandhi",

@@ -77,6 +77,44 @@ def main() -> None:
       help="Open-source Whisper ASR model ID or path.",
   )
   parser.add_argument(
+      "--word_aligner",
+      "--word-aligner",
+      dest="word_aligner",
+      default=None,
+      help=(
+          "Word-level forced aligner override ('qwen3', repo/GGUF path, or "
+          "'none'; default inherits profile)."
+      ),
+  )
+  parser.add_argument(
+      "--word_aligner_backend",
+      "--word-aligner-backend",
+      dest="word_aligner_backend",
+      default="auto",
+      choices=["auto", "audiocpp", "transformers"],
+      help="Runtime backend for Qwen3-ForcedAligner.",
+  )
+  parser.add_argument(
+      "--language",
+      default="en",
+      help="Spoken language code for ASR and forced alignment.",
+  )
+  parser.add_argument(
+      "--rttm_mode",
+      "--rttm-mode",
+      dest="rttm_mode",
+      default="auto",
+      choices=["auto", "hybrid", "acoustic", "words"],
+      help="RTTM generation mode (auto -> hybrid when available).",
+  )
+  parser.add_argument(
+      "--no_overlap",
+      "--no-overlap",
+      dest="no_overlap",
+      action="store_true",
+      help="Emit single-speaker non-overlapping RTTM segments.",
+  )
+  parser.add_argument(
       "--segmentation_model",
       default="pyannote/segmentation-3.0",
       help=(
@@ -165,17 +203,22 @@ def main() -> None:
     )
   else:
     llm_model = prof.llm_model_or_path
-  pipe = pipeline.DiarizersPipeline.from_pretrained(
-      asr_model=args.asr_model or prof.asr_model,
-      diarizer_preset=preset,
-      segmentation_model=args.segmentation_model,
-      llm_model_or_path=llm_model,
-      llm_gguf_filename=args.gguf_file,
-      llm_backend=args.llm_backend,
-      device=args.device,
-      use_locality_gate=use_lg,
-      profile=prof.name,
-  )
+  pipe_kwargs = {
+      "asr_model": args.asr_model or prof.asr_model,
+      "diarizer_preset": preset,
+      "segmentation_model": args.segmentation_model,
+      "llm_model_or_path": llm_model,
+      "llm_gguf_filename": args.gguf_file,
+      "llm_backend": args.llm_backend,
+      "device": args.device,
+      "use_locality_gate": use_lg,
+      "profile": prof.name,
+      "word_aligner_backend": args.word_aligner_backend,
+      "language": args.language,
+  }
+  if args.word_aligner is not None:
+    pipe_kwargs["word_aligner"] = args.word_aligner
+  pipe = pipeline.DiarizersPipeline.from_pretrained(**pipe_kwargs)
   utt_id = os.path.splitext(os.path.basename(args.audio))[0]
   transcript = pipe(
       args.audio, utterance_id=utt_id, num_speakers=args.num_speakers
@@ -193,7 +236,13 @@ def main() -> None:
         os.path.dirname(os.path.abspath(args.output_rttm)), exist_ok=True
     )
     with open(args.output_rttm, "w", encoding="utf-8") as f:
-      f.write(transcript.to_rttm() + "\n")
+      f.write(
+          transcript.to_rttm(
+              mode=args.rttm_mode,
+              allow_overlap=not args.no_overlap,
+          )
+          + "\n"
+      )
   if args.output_srt:
     os.makedirs(
         os.path.dirname(os.path.abspath(args.output_srt)), exist_ok=True

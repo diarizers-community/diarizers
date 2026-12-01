@@ -68,6 +68,33 @@ def _cmd_prepare_data(args: argparse.Namespace) -> None:
 
 
 def _cmd_evaluate(args: argparse.Namespace) -> None:
+  ref_rttm = getattr(args, "ref_rttm", "")
+  hyp_rttm = getattr(args, "hyp_rttm", "")
+  if ref_rttm or hyp_rttm:
+    if not (ref_rttm and hyp_rttm):
+      raise ValueError("Provide both --ref_rttm and --hyp_rttm for DER/JER.")
+    res = evaluation.evaluate_rttm_files(
+        ref_rttm=ref_rttm,
+        hyp_rttm=hyp_rttm,
+        uem=getattr(args, "uem", None) or None,
+        collar_each_side=float(getattr(args, "collar", 0.0)),
+        skip_overlap=bool(getattr(args, "skip_overlap", False)),
+    )
+    summary = {k: v for k, v in res.items() if k != "recordings"}
+    print(json.dumps(summary, indent=2))
+    if args.output_json:
+      os.makedirs(
+          os.path.dirname(os.path.abspath(args.output_json)), exist_ok=True
+      )
+      with open(args.output_json, "w", encoding="utf-8") as f:
+        json.dump(res, f, indent=2)
+    return
+
+  if not args.input_json:
+    raise ValueError(
+        "Provide --input_json (WDER/cpWER) or both --ref_rttm and --hyp_rttm "
+        "(DER/JER)."
+    )
   with open(args.input_json, "r", encoding="utf-8") as f:
     data = json.load(f)
   utts = data.get("utterances", [])
@@ -167,17 +194,23 @@ def _cmd_infer(args: argparse.Namespace) -> None:
   llm_model = _resolve_cli_llm_model(
       args.llm_model, profile_arg, for_audio=True
   )
-  pipe = pipeline.DiarizersPipeline.from_pretrained(
-      asr_model=args.asr_model or prof.asr_model,
-      diarizer_preset=preset,
-      segmentation_model=args.segmentation_model,
-      llm_model_or_path=llm_model,
-      llm_gguf_filename=args.gguf_file,
-      llm_backend=args.llm_backend,
-      device=args.device,
-      use_locality_gate=use_lg,
-      profile=prof.name,
-  )
+  pipe_kwargs = {
+      "asr_model": args.asr_model or prof.asr_model,
+      "diarizer_preset": preset,
+      "segmentation_model": args.segmentation_model,
+      "llm_model_or_path": llm_model,
+      "llm_gguf_filename": args.gguf_file,
+      "llm_backend": args.llm_backend,
+      "device": args.device,
+      "use_locality_gate": use_lg,
+      "profile": prof.name,
+      "word_aligner_backend": getattr(args, "word_aligner_backend", "auto"),
+      "language": getattr(args, "language", "en"),
+  }
+  word_aligner_arg = getattr(args, "word_aligner", None)
+  if word_aligner_arg is not None:
+    pipe_kwargs["word_aligner"] = word_aligner_arg
+  pipe = pipeline.DiarizersPipeline.from_pretrained(**pipe_kwargs)
   transcript = pipe(args.audio, num_speakers=args.num_speakers)
   print(transcript.to_text(use_llm_speaker=True))
   if args.output_json:
@@ -190,8 +223,13 @@ def _cmd_infer(args: argparse.Namespace) -> None:
     os.makedirs(
         os.path.dirname(os.path.abspath(args.output_rttm)), exist_ok=True
     )
+    rttm_mode = getattr(args, "rttm_mode", "auto")
+    allow_overlap = not bool(getattr(args, "no_overlap", False))
     with open(args.output_rttm, "w", encoding="utf-8") as f:
-      f.write(transcript.to_rttm() + "\n")
+      f.write(
+          transcript.to_rttm(mode=rttm_mode, allow_overlap=allow_overlap)
+          + "\n"
+      )
   if args.output_srt:
     os.makedirs(
         os.path.dirname(os.path.abspath(args.output_srt)), exist_ok=True
@@ -321,9 +359,43 @@ def main(argv: Optional[List[str]] = None) -> None:
     )
     p_prep.set_defaults(func=_cmd_prepare_data)
 
-  p_eval = sub.add_parser("evaluate", help="Compute WER, WDER, cpWER, MAE")
+  p_eval = sub.add_parser(
+      "evaluate", help="Compute WER, WDER, cpWER, MAE, or RTTM DER/JER"
+  )
   p_eval.add_argument(
-      "--input_json", "--input-json", dest="input_json", required=True
+      "--input_json", "--input-json", dest="input_json", default=""
+  )
+  p_eval.add_argument(
+      "--ref_rttm",
+      "--ref-rttm",
+      dest="ref_rttm",
+      default="",
+      help="Reference RTTM path for continuous-time DER/JER",
+  )
+  p_eval.add_argument(
+      "--hyp_rttm",
+      "--hyp-rttm",
+      dest="hyp_rttm",
+      default="",
+      help="Hypothesis RTTM path for continuous-time DER/JER",
+  )
+  p_eval.add_argument(
+      "--uem",
+      default="",
+      help="Optional UEM file restricting DER/JER evaluation regions",
+  )
+  p_eval.add_argument(
+      "--collar",
+      type=float,
+      default=0.0,
+      help="Forgiveness collar on each side in seconds (e.g. 0.25 for NIST)",
+  )
+  p_eval.add_argument(
+      "--skip_overlap",
+      "--skip-overlap",
+      dest="skip_overlap",
+      action="store_true",
+      help="Exclude overlapping reference speech from DER/JER scoring",
   )
   p_eval.add_argument(
       "--output_json", "--output-json", dest="output_json", default=""
@@ -437,6 +509,45 @@ def main(argv: Optional[List[str]] = None) -> None:
         "--asr-model",
         dest="asr_model",
         default="openai/whisper-large-v3-turbo",
+    )
+    p_inf.add_argument(
+        "--word_aligner",
+        "--word-aligner",
+        dest="word_aligner",
+        default=None,
+        help=(
+            "Word-level forced aligner override: 'qwen3', HF repo/GGUF path, "
+            "or 'none' to disable (default: enabled for best-quality/max/"
+            "balanced)"
+        ),
+    )
+    p_inf.add_argument(
+        "--word_aligner_backend",
+        "--word-aligner-backend",
+        dest="word_aligner_backend",
+        default="auto",
+        choices=["auto", "audiocpp", "transformers"],
+        help="Runtime backend for Qwen3-ForcedAligner",
+    )
+    p_inf.add_argument(
+        "--language",
+        default="en",
+        help="Spoken language code for ASR and forced alignment (default: en)",
+    )
+    p_inf.add_argument(
+        "--rttm_mode",
+        "--rttm-mode",
+        dest="rttm_mode",
+        default="auto",
+        choices=["auto", "hybrid", "acoustic", "words"],
+        help="RTTM generation mode (default: auto -> hybrid when available)",
+    )
+    p_inf.add_argument(
+        "--no_overlap",
+        "--no-overlap",
+        dest="no_overlap",
+        action="store_true",
+        help="Emit single-speaker non-overlapping RTTM segments",
     )
     p_inf.add_argument(
         "--segmentation_model",

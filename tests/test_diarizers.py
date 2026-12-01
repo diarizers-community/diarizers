@@ -1975,5 +1975,449 @@ class TestV2PowersetFlaxSpeakerAndLLM(unittest.TestCase):
       self.assertGreater(max(vox_enc.seen_means), 1e-2)
 
 
+class TestV130DerJerHybridAndForcedAlignment(unittest.TestCase):
+  """Tests v1.3.0 DER/JER, overlap-aware hybrid RTTM, and Qwen3 aligner."""
+
+  def test_der_jer_exact_metrics_and_rttm_uem(self) -> None:
+    import diarizers
+
+    self.assertEqual(diarizers.__version__, "1.3.0")
+
+    # Ref: A=[0, 4], B=[3, 7] -> total_sec=8.0, overlap=[3, 4] (1.0s)
+    ref = [
+        types.SpeakerTurn(0.0, 4.0, "A"),
+        types.SpeakerTurn(3.0, 7.0, "B"),
+    ]
+    # Identical with permuted speaker labels -> 0% DER and 0% JER
+    hyp_perf = [
+        types.SpeakerTurn(0.0, 4.0, "S2"),
+        types.SpeakerTurn(3.0, 7.0, "S1"),
+    ]
+    r_perf = evaluation.evaluate_der_jer(ref, hyp_perf)
+    self.assertAlmostEqual(r_perf["DER"], 0.0, places=6)
+    self.assertAlmostEqual(r_perf["JER"], 0.0, places=6)
+    self.assertAlmostEqual(r_perf["total_sec"], 8.0, places=6)
+
+    # Single-speaker split at 3.5s misses 1.0s of overlap -> 12.5% Strict DER
+    # Under NIST (collar=0.25, skip_overlap=True) -> 0.0% DER
+    hyp_no_ov = [
+        types.SpeakerTurn(0.0, 3.5, "1"),
+        types.SpeakerTurn(3.5, 7.0, "2"),
+    ]
+    r_strict = evaluation.evaluate_der_jer(
+        ref, hyp_no_ov, collar_each_side=0.0, skip_overlap=False
+    )
+    self.assertAlmostEqual(r_strict["miss_sec"], 1.0, places=6)
+    self.assertAlmostEqual(r_strict["fa_sec"], 0.0, places=6)
+    self.assertAlmostEqual(r_strict["conf_sec"], 0.0, places=6)
+    self.assertAlmostEqual(r_strict["DER"], 0.125, places=6)
+
+    r_nist = evaluation.evaluate_der_jer(
+        ref, hyp_no_ov, collar_each_side=0.25, skip_overlap=True
+    )
+    self.assertAlmostEqual(r_nist["DER"], 0.0, places=6)
+    self.assertAlmostEqual(r_nist["JER"], 0.0, places=6)
+
+    # Confusion + FA check: ref A=[0, 4], B=[4, 8]; hyp 1=[0, 3]+[4, 5]+[8, 9]
+    ref2 = [(0.0, 4.0, "A"), (4.0, 8.0, "B")]
+    hyp2 = [(0.0, 3.0, "1"), (4.0, 5.0, "1"), (5.0, 8.0, "2"), (8.0, 9.0, "1")]
+    r2 = evaluation.evaluate_der_jer(ref2, hyp2)
+    self.assertAlmostEqual(r2["miss_sec"], 1.0, places=6)
+    self.assertAlmostEqual(r2["conf_sec"], 1.0, places=6)
+    self.assertAlmostEqual(r2["fa_sec"], 1.0, places=6)
+    self.assertAlmostEqual(r2["DER"], 3.0 / 8.0, places=6)
+
+    # RTTM/UEM parsing, file evaluation, and paired DER/JER bootstrap
+    ref_rttm = (
+        "SPEAKER rec1 1 0.000 4.000 <NA> <NA> A <NA> <NA>\n"
+        "SPEAKER rec1 1 3.000 4.000 <NA> <NA> B <NA> <NA>\n"
+        "SPEAKER rec2 1 0.000 4.000 <NA> <NA> A <NA> <NA>\n"
+        "SPEAKER rec2 1 4.000 4.000 <NA> <NA> B <NA> <NA>\n"
+    )
+    hyp_good = (
+        "SPEAKER rec1 1 0.000 4.000 <NA> <NA> 1 <NA> <NA>\n"
+        "SPEAKER rec1 1 3.000 4.000 <NA> <NA> 2 <NA> <NA>\n"
+        "SPEAKER rec2 1 0.000 4.000 <NA> <NA> 1 <NA> <NA>\n"
+        "SPEAKER rec2 1 4.000 4.000 <NA> <NA> 2 <NA> <NA>\n"
+    )
+    hyp_bad = (
+        "SPEAKER rec1 1 0.000 3.500 <NA> <NA> 1 <NA> <NA>\n"
+        "SPEAKER rec1 1 3.500 3.500 <NA> <NA> 2 <NA> <NA>\n"
+        "SPEAKER rec2 1 0.000 3.000 <NA> <NA> 1 <NA> <NA>\n"
+        "SPEAKER rec2 1 4.000 4.000 <NA> <NA> 2 <NA> <NA>\n"
+    )
+    uem_txt = "rec1 1 0.0 7.0\nrec2 1 0.0 8.0\n"
+    parsed_r = evaluation.parse_rttm(ref_rttm)
+    parsed_u = evaluation.parse_uem(uem_txt)
+    self.assertEqual(sorted(parsed_r.keys()), ["rec1", "rec2"])
+    self.assertEqual(parsed_u["rec1"], [(0.0, 7.0)])
+
+    res_good = evaluation.evaluate_rttm_files(ref_rttm, hyp_good, uem=uem_txt)
+    res_bad = evaluation.evaluate_rttm_files(ref_rttm, hyp_bad, uem=uem_txt)
+    self.assertAlmostEqual(res_good["DER(%)"], 0.0)
+    self.assertGreater(res_bad["DER(%)"], 10.0)
+    boot = evaluation.bootstrap_paired_der_jer_ci(
+        res_good["recordings"], res_bad["recordings"], num_resamples=200
+    )
+    self.assertLess(boot["DER"]["point_diff"], 0.0)
+
+  def test_two_threshold_rttm_and_margin_gated_hybrid_fusion(self) -> None:
+    dt = 0.05
+    n_frames = 200  # 10.0s
+    probs = np.zeros((n_frames, 2), dtype=np.float32)
+    # [0, 3s): strong spk0 (margin 0.85 > 0.50)
+    probs[:60, 0] = 0.90
+    probs[:60, 1] = 0.05
+    # [3, 5s): ambiguous spk0 > spk1 (margin 0.16 <= 0.50)
+    probs[60:100, 0] = 0.58
+    probs[60:100, 1] = 0.42
+    # [5, 6s): genuine simultaneous overlap (both >= 0.55)
+    probs[100:120, 0] = 0.75
+    probs[100:120, 1] = 0.65
+    # [6, 10s): strong spk1
+    probs[120:, 0] = 0.05
+    probs[120:, 1] = 0.90
+
+    turns_ov = diarization.probs_to_rttm_turns(
+        probs, dt, duration_sec=10.0, allow_overlap=True
+    )
+    # Overlap region [5, 6s] must appear on BOTH speakers "1" and "2"
+    spk1_at_55 = any(
+        t.speaker == "1" and t.start <= 5.5 <= t.end for t in turns_ov
+    )
+    spk2_at_55 = any(
+        t.speaker == "2" and t.start <= 5.5 <= t.end for t in turns_ov
+    )
+    self.assertTrue(spk1_at_55 and spk2_at_55)
+
+    turns_no_ov = diarization.probs_to_rttm_turns(
+        probs, dt, duration_sec=10.0, allow_overlap=False
+    )
+    # Strictly non-overlapping when allow_overlap=False
+    for i in range(len(turns_no_ov)):
+      for j in range(i + 1, len(turns_no_ov)):
+        ti, tj = turns_no_ov[i], turns_no_ov[j]
+        ov = min(ti.end, tj.end) - max(ti.start, tj.start)
+        self.assertLessEqual(ov, 1e-6)
+
+    words = [
+        types.DiarizedWord("a", 0.5, 2.5, "1", "2"),  # high-conf -> gated out!
+        types.DiarizedWord("b", 3.2, 4.8, "1", "2"),  # low-margin -> swapped!
+        types.DiarizedWord("c", 5.2, 5.8, "1", "2"),  # overlap -> preserved!
+        types.DiarizedWord("d", 7.0, 9.0, "2", "2"),
+    ]
+    fused = alignment.fuse_frame_probs_with_llm(
+        probs,
+        frame_dt=dt,
+        words=words,
+        acoustic_spks=[w.acoustic_speaker for w in words],
+        llm_spks=[w.speaker for w in words],
+        speaker_to_col={"1": 0, "2": 1},
+        max_margin=0.50,
+    )
+    # High-confidence [0.5, 2.5] MUST NOT be swapped
+    self.assertGreater(float(fused[30, 0]), 0.85)
+    self.assertLess(float(fused[30, 1]), 0.10)
+    # Low-margin [3.2, 4.8] MUST be swapped from spk0 -> spk1
+    self.assertGreater(float(fused[80, 1]), float(fused[80, 0]))
+    # Simultaneous overlap [5.2, 5.8] MUST stay active on both channels
+    self.assertGreaterEqual(float(fused[110, 0]), 0.649)
+    self.assertGreaterEqual(float(fused[110, 1]), 0.649)
+
+    # DiarizedTranscript.to_rttm modes & backward-compatible word fallback
+    tr = types.DiarizedTranscript(
+        utterance_id="rec_test",
+        words=words,
+        hyp_text="a b c d",
+        hyp_spk="1 1 1 2",
+        hyp_spk_llm_raw="2 2 2 2",
+        hyp_spk_llm="2 2 2 2",
+        diarized_before_llm="<speaker:1> a b c <speaker:2> d",
+        diarized_after_llm="<speaker:2> a b c d",
+        duration_sec=10.0,
+        frame_probs=probs,
+        frame_dt=dt,
+        speaker_to_col={"1": 0, "2": 1},
+    )
+    rttm_auto = tr.to_rttm()
+    rttm_hyb = tr.to_rttm(mode="hybrid")
+    rttm_ac = tr.to_rttm(mode="acoustic")
+    rttm_w = tr.to_rttm(mode="words")
+    self.assertEqual(rttm_auto, rttm_hyb)
+    self.assertNotEqual(rttm_hyb, rttm_ac)
+    self.assertIn("SPEAKER rec_test", rttm_w)
+
+    # Without frame_probs, mode="auto" cleanly falls back to words
+    tr_no_p = types.DiarizedTranscript(
+        utterance_id="rec_words",
+        words=words,
+        hyp_text="a b c d",
+        hyp_spk="1 1 1 2",
+        hyp_spk_llm_raw="2 2 2 2",
+        hyp_spk_llm="2 2 2 2",
+        diarized_before_llm="",
+        diarized_after_llm="",
+    )
+    self.assertEqual(tr_no_p.to_rttm(), tr_no_p.to_rttm(mode="words"))
+
+  def test_forced_alignment_chunks_reconcile_and_backends(self) -> None:
+    from unittest import mock
+    from diarizers import forced_alignment as fa
+
+    # 1. Language normalization
+    self.assertEqual(fa.normalize_aligner_language("en", "transformers"),
+                     "English")
+    self.assertEqual(fa.normalize_aligner_language("English", "audiocpp"),
+                     "en")
+    self.assertEqual(fa.normalize_aligner_language("zh", "transformers"),
+                     "Chinese")
+
+    # 2. Chunk planning along pauses
+    long_words = []
+    t_cur = 0.0
+    for i in range(90):
+      long_words.append(types.WordSegment(f"w{i}", t_cur, t_cur + 0.4))
+      t_cur += 2.5 if i in (29, 59) else 0.5
+    chunks = fa.plan_alignment_chunks(
+        long_words, duration_sec=t_cur + 1.0, target_sec=25.0, max_sec=40.0
+    )
+    self.assertGreaterEqual(len(chunks), 2)
+    self.assertEqual(chunks[0]["word_start_idx"], 0)
+    self.assertEqual(chunks[-1]["word_end_idx"], len(long_words))
+
+    # 3a. Reconciliation: sub-token split merge ("2024" -> "20" + "24")
+    orig_split = [
+        types.WordSegment("hello", 0.0, 0.5),
+        types.WordSegment("2024", 0.5, 1.0),
+        types.WordSegment("world", 1.5, 2.0),
+    ]
+    aligned_split = [
+        {"word": "hello", "start_sample": 1600, "end_sample": 6400},
+        {"word": "20", "start_sample": 8000, "end_sample": 11200},
+        {"word": "24", "start_sample": 11200, "end_sample": 14400},
+        {"word": "world", "start_sample": 24000, "end_sample": 30400},
+    ]
+    rec_s, n_ms = fa.reconcile_word_timestamps(
+        orig_split, aligned_split, audio_start_sec=10.0, audio_end_sec=14.0
+    )
+    self.assertEqual([w.word for w in rec_s], ["hello", "2024", "world"])
+    self.assertEqual(n_ms, 3)
+    self.assertAlmostEqual(rec_s[0].start, 10.1, places=3)
+    self.assertAlmostEqual(rec_s[1].start, 10.5, places=3)
+    self.assertAlmostEqual(rec_s[1].end, 10.9, places=3)
+    self.assertAlmostEqual(rec_s[2].start, 11.5, places=3)
+
+    # 3b. Reconciliation: unmatched word smoothly interpolated between anchors
+    orig = [
+        types.WordSegment("hello", 0.0, 0.5),
+        types.WordSegment("missing", 0.5, 1.0),
+        types.WordSegment("world", 1.5, 2.0),
+    ]
+    aligned_raw = [
+        {"word": "hello", "start_sample": 1600, "end_sample": 6400},
+        {"word": "world", "start_sample": 24000, "end_sample": 30400},
+    ]
+    rec, n_m = fa.reconcile_word_timestamps(
+        orig, aligned_raw, audio_start_sec=10.0, audio_end_sec=14.0
+    )
+    self.assertEqual([w.word for w in rec], ["hello", "missing", "world"])
+    self.assertEqual(n_m, 2)
+    self.assertAlmostEqual(rec[0].end, 10.4, places=3)
+    self.assertAlmostEqual(rec[1].start, 10.4, places=3)
+    self.assertAlmostEqual(rec[1].end, 11.5, places=3)
+    self.assertAlmostEqual(rec[2].start, 11.5, places=3)
+
+    # 4. Graceful fallback when neither runtime is installed (strict=False)
+    wav = np.zeros(32000, dtype=np.float32)
+    al_soft = fa.Qwen3ForcedAligner(strict=False)
+    with (
+        mock.patch.object(al_soft, "_find_audiocpp_cli", return_value=None),
+        mock.patch.object(al_soft, "_has_qwen_asr", return_value=False),
+        warnings.catch_warnings(record=True) as caught,
+    ):
+      warnings.simplefilter("always")
+      out_fb = al_soft((wav, 16000), orig)
+    self.assertFalse(al_soft.last_alignment_applied)
+    self.assertEqual(out_fb, orig)
+    self.assertTrue(any(issubclass(w.category, RuntimeWarning) for w in caught))
+
+    # strict=True raises ImportError when unavailable
+    al_strict = fa.Qwen3ForcedAligner(strict=True)
+    with (
+        mock.patch.object(al_strict, "_find_audiocpp_cli", return_value=None),
+        mock.patch.object(al_strict, "_has_qwen_asr", return_value=False),
+    ):
+      with self.assertRaises(ImportError):
+        al_strict((wav, 16000), orig)
+
+    # 5. Mocked audiocpp backend execution
+    fake_proc = mock.MagicMock()
+    fake_proc.returncode = 0
+    fake_proc.stdout = (
+        "request_index=0\n"
+        'word_timestamps=[{"word":"hello","start_sample":3200,'
+        '"end_sample":8000},{"word":"world","start_sample":16000,'
+        '"end_sample":24000}]\n'
+    )
+    fake_proc.stderr = ""
+    al_cpp = fa.AudioCppForcedAligner(
+        gguf_path="/tmp/fake.gguf", audiocpp_cli_path="/tmp/fake_cli"
+    )
+    two_w = [
+        types.WordSegment("hello", 0.0, 0.8),
+        types.WordSegment("world", 0.8, 1.8),
+    ]
+    with (
+        mock.patch.object(
+            al_cpp, "_find_audiocpp_cli", return_value="/tmp/fake_cli"
+        ),
+        mock.patch.object(
+            al_cpp, "_resolve_gguf_path", return_value="/tmp/fake.gguf"
+        ),
+        mock.patch("subprocess.run", return_value=fake_proc) as m_sub,
+    ):
+      out_cpp = al_cpp((wav, 16000), two_w)
+    self.assertTrue(m_sub.called)
+    self.assertTrue(al_cpp.last_alignment_applied)
+    self.assertAlmostEqual(al_cpp.last_matched_fraction, 1.0)
+    self.assertAlmostEqual(out_cpp[0].start, 0.2, places=3)
+    self.assertAlmostEqual(out_cpp[1].start, 1.0, places=3)
+
+    # 6. Mocked transformers (qwen_asr) backend execution
+    class _FakeItem:
+
+      def __init__(self, text, start_time, end_time):
+        self.text = text
+        self.start_time = start_time
+        self.end_time = end_time
+
+    fake_tf_model = mock.MagicMock()
+    fake_tf_model.align.return_value = [
+        [_FakeItem("hello", 0.25, 0.60), _FakeItem("world", 1.10, 1.65)]
+    ]
+    al_tf = fa.Qwen3ForcedAligner(backend="transformers", language="en")
+    with (
+        mock.patch.object(al_tf, "_has_qwen_asr", return_value=True),
+        mock.patch.object(
+            al_tf, "_ensure_transformers_model", return_value=fake_tf_model
+        ),
+    ):
+      out_tf = al_tf((wav, 16000), two_w)
+    self.assertTrue(al_tf.last_alignment_applied)
+    self.assertAlmostEqual(out_tf[0].start, 0.25, places=3)
+    self.assertAlmostEqual(out_tf[1].start, 1.10, places=3)
+
+  def test_v1_3_0_profile_defaults_pipeline_routing_and_cli_der(self) -> None:
+    import diarizers
+    from diarizers import forced_alignment as fa
+
+    # 1. Profile defaults: aligner ON for best-quality/max/balanced, OFF others
+    for pname in ("best-quality", "max", "balanced"):
+      prof = diarizers.resolve_pipeline_profile(pname)
+      self.assertEqual(prof.word_aligner, configs.DEFAULT_FORCED_ALIGNER_MODEL)
+      pipe_p = diarizers.DiarizersPipeline.from_pretrained(profile=pname)
+      self.assertIsInstance(pipe_p.word_aligner, fa.Qwen3ForcedAligner)
+      self.assertFalse(pipe_p.word_aligner.strict)
+
+    for pname in ("fast", "acoustic-only"):
+      prof = diarizers.resolve_pipeline_profile(pname)
+      self.assertIsNone(prof.word_aligner)
+      pipe_p = diarizers.DiarizersPipeline.from_pretrained(profile=pname)
+      self.assertIsNone(pipe_p.word_aligner)
+
+    # Explicit overrides
+    pipe_off = diarizers.DiarizersPipeline.from_pretrained(
+        profile="best-quality", word_aligner=None
+    )
+    self.assertIsNone(pipe_off.word_aligner)
+    pipe_on = diarizers.DiarizersPipeline.from_pretrained(
+        profile="fast", word_aligner="qwen3"
+    )
+    self.assertIsInstance(pipe_on.word_aligner, fa.Qwen3ForcedAligner)
+    self.assertTrue(pipe_on.word_aligner.strict)
+
+    # 2. Stage 3 selects raw_probs when forced aligner ran, smoothed otherwise
+    raw_p = np.zeros((40, 2), dtype=np.float32)
+    raw_p[:20, 0] = 0.90
+    raw_p[20:, 1] = 0.90
+    # Deliberately inverted smoothed probs to verify which matrix was chosen
+    smooth_p = np.zeros((40, 2), dtype=np.float32)
+    smooth_p[:20, 1] = 0.90
+    smooth_p[20:, 0] = 0.90
+
+    class _DualProbDiar:
+      last_raw_frame_probs = raw_p
+      last_frame_probs = smooth_p
+      last_frame_dt = 0.1
+      last_duration_sec = 4.0
+
+      def __call__(self, audio, num_speakers=None):
+        del audio, num_speakers
+        return [types.SpeakerTurn(0.0, 4.0, "1")]
+
+    words = [
+        types.WordSegment("hello", 0.2, 1.0),
+        types.WordSegment("world", 2.2, 3.0),
+    ]
+
+    class _FakeAligner:
+      last_alignment_applied = True
+
+      def __call__(self, audio, ws):
+        del audio
+        return list(ws)
+
+    pipe_aligned = pipeline.DiarizersPipeline(
+        asr_backend=lambda _: words,
+        word_aligner=_FakeAligner(),
+        diarizer_backend=_DualProbDiar(),
+    )
+    tr_aligned = pipe_aligned(np.zeros(16000, dtype=np.float32))
+    self.assertEqual(tr_aligned.word_timestamps_source, "qwen3_forced_aligner")
+    # raw_p assigns "hello" -> col 0 ("1") and "world" -> col 1 ("2")
+    self.assertEqual(tr_aligned.speaker_to_col, {"1": 0, "2": 1})
+    self.assertEqual(tr_aligned.hyp_spk, "1 2")
+
+    pipe_unaligned = pipeline.DiarizersPipeline(
+        asr_backend=lambda _: words,
+        word_aligner=None,
+        diarizer_backend=_DualProbDiar(),
+    )
+    tr_unaligned = pipe_unaligned(np.zeros(16000, dtype=np.float32))
+    self.assertEqual(tr_unaligned.word_timestamps_source, "asr")
+    # smooth_p assigns "hello" -> col 1 ("1") and "world" -> col 0 ("2")
+    self.assertEqual(tr_unaligned.speaker_to_col, {"1": 1, "2": 0})
+    self.assertEqual(tr_unaligned.hyp_spk, "1 2")
+
+    # 3. CLI `evaluate --ref-rttm --hyp-rttm` DER/JER command
+    with tempfile.TemporaryDirectory() as tmpdir:
+      ref_p = os.path.join(tmpdir, "ref.rttm")
+      hyp_p = os.path.join(tmpdir, "hyp.rttm")
+      out_p = os.path.join(tmpdir, "der.json")
+      with open(ref_p, "w", encoding="utf-8") as f:
+        f.write(
+            "SPEAKER u1 1 0.000 4.000 <NA> <NA> A <NA> <NA>\n"
+            "SPEAKER u1 1 3.000 4.000 <NA> <NA> B <NA> <NA>\n"
+        )
+      with open(hyp_p, "w", encoding="utf-8") as f:
+        f.write(
+            "SPEAKER u1 1 0.000 3.500 <NA> <NA> 1 <NA> <NA>\n"
+            "SPEAKER u1 1 3.500 3.500 <NA> <NA> 2 <NA> <NA>\n"
+        )
+      cli.main([
+          "evaluate",
+          "--ref-rttm",
+          ref_p,
+          "--hyp-rttm",
+          hyp_p,
+          "--output-json",
+          out_p,
+      ])
+      with open(out_p, "r", encoding="utf-8") as f:
+        der_rep = json.load(f)
+      self.assertAlmostEqual(der_rep["DER(%)"], 12.5)
+      self.assertEqual(der_rep["NumRecordings"], 1)
+
+
 if __name__ == "__main__":
   unittest.main()

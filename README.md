@@ -1,4 +1,4 @@
-# 🤗 Diarizers (`v1.2.0`) — Unified Open-Source ASR, Speaker Diarization, and DiarizationLM Post-Processing
+# 🤗 Diarizers (`v1.3.0`) — Unified Open-Source ASR, Forced Alignment, Speaker Diarization, and DiarizationLM Post-Processing
 
 [![Python package](https://github.com/diarizers-community/diarizers/actions/workflows/pythonapp.yml/badge.svg)](https://github.com/diarizers-community/diarizers/actions/workflows/pythonapp.yml)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
@@ -18,7 +18,9 @@
 * [Architecture](#architecture)
 * [Why 2024 `DiarizersLM` Had 43.99%–56.79% WDER & How `diarizers` Solves It](#why-2024-diarizerslm-had-43995679-wder--how-diarizers-solves-it)
 * [Evaluation Results](#evaluation-results)
-  * [Table 0: End-to-End `diarizers` `v1.2.0` (`powerset_ward`) Benchmark (`211` Test Recordings)](#table-0-end-to-end-diarizers-v120-powerset_ward-benchmark-211-held-out-test-recordings-bfloat16)
+  * [What's New in `v1.3.0`: `Qwen3-ForcedAligner-0.6B`, Exact `DER`/`JER` & Overlap-Aware Hybrid RTTM](#whats-new-in-v130-qwen3-forcedaligner-06b-exact-derjer--overlap-aware-hybrid-rttm)
+  * [Table 0a: End-to-End `diarizers` `v1.3.0` (`WDER` & `cpWER` on `211` Held-Out Test Recordings)](#table-0a-end-to-end-diarizers-v130-wder--cpwer-on-211-held-out-test-recordings-bfloat16)
+  * [Table 0b: Continuous-Time Exact `DER` & `JER` Benchmark (`211` Held-Out Test Recordings)](#table-0b-continuous-time-exact-der--jer-benchmark-211-held-out-test-recordings)
   * [Table 1: Open-Source Frontend (`diarizers` v1.0.1 Legacy Baseline) + `DiarizationLM-Gemma-4-E4B-v1`](#table-1-open-source-frontend-diarizers-v101-legacy-baseline--diarizationlm-gemma-4-e4b-v1)
   * [Decomposed Stage-by-Stage Ablation, Model Reuse & Multi-Party Meeting Analysis](#decomposed-stage-by-stage-ablation-model-reuse--multi-party-meeting-analysis)
   * [Table 2: USM + Turn-to-Diarize Frontend + `DiarizationLM-Gemma-4-E4B-v1`](#table-2-usm--turn-to-diarize-frontend--diarizationlm-gemma-4-e4b-v1)
@@ -29,7 +31,7 @@
   * [3. Post-Processing Any Diarized Transcript with `DiarizationLM`](#3-post-processing-any-diarized-transcript-with-diarizationlm)
   * [4. Command-Line Interface (`diarizers` CLI & `scripts/`)](#4-command-line-interface-diarizers-cli--scripts)
   * [5. Training & Exporting Custom DiarizationLM Models](#5-training--exporting-custom-diarizationlm-models)
-  * [6. Evaluating WER, WDER, cpWER, and SpkCntMAE](#6-evaluating-wer-wder-cpwer-and-spkcntmae)
+  * [6. Evaluating `WER`, `WDER`, `cpWER`, `SpkCntMAE`, `DER`, and `JER`](#6-evaluating-wer-wder-cpwer-spkcntmae-der-and-jer)
   * [7. Interactive CPU Demos (`hf_space/app.py` & `hf_space/index.html`)](#7-interactive-cpu-demos-hf_spaceapppy--hf_spaceindexhtml)
 * [Data Format](#data-format)
 * [Repository Structure](#repository-structure)
@@ -41,20 +43,22 @@
 
 ## Overview
 
-**`diarizers` (`v1.2.0`)** is a unified, self-contained **Apache-2.0** Python library and CLI for end-to-end **speaker-attributed automatic speech recognition (ASR + Speaker Diarization + DiarizationLM Post-Processing)**, as well as training and evaluating custom DiarizationLM models.
+**`diarizers` (`v1.3.0`)** is a unified, self-contained **Apache-2.0** Python library and CLI for end-to-end **speaker-attributed automatic speech recognition (ASR + Forced Alignment + Speaker Diarization + DiarizationLM Post-Processing)**, continuous-time **DER / JER** and word-level **WDER / cpWER** evaluation, and training custom DiarizationLM models.
 
 It combines:
 1. **Word-Timestamped Open-Source ASR (`diarizers.asr`)**: Defaulting to [`openai/whisper-large-v3-turbo`](https://huggingface.co/openai/whisper-large-v3-turbo) (MIT License) with segment-level timestamp decoding and character-proportional word timestamp interpolation (and also supporting `Qwen/Qwen3-ASR` GGUF via `audio.cpp`, Apache-2.0 License, or precomputed word segments).
-2. **Overlapping Powerset Speaker Segmentation + Diarization-Trained FlaxSpeaker / ECAPA Embeddings + Auto-`K` Clustering (`diarizers.diarization`, `diarizers.flaxspeaker_encoder` & `diarizers.spectral`)**:
+2. **Offline Word-Level Forced Alignment (`diarizers.forced_alignment`, New in `v1.3.0`)**: Powered by [`Qwen/Qwen3-ForcedAligner-0.6B`](https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B) (Apache-2.0, enabled by default in `best-quality`, `max`, and `balanced`), replacing coarse ASR character-interpolated timestamps with exact acoustic word boundaries via natural-pause chunking and 1-to-1 Levenshtein DP reconciliation (preserving 100% of ASR words). Supports both fast CPU GGUF inference via `audio.cpp` (`audiocpp_cli`) and GPU/CPU PyTorch inference via `qwen-asr`, with automatic graceful fallback to ASR timestamps when optional aligner runtimes are not installed.
+3. **Overlapping Powerset Speaker Segmentation + Diarization-Trained FlaxSpeaker / ECAPA Embeddings + Auto-`K` Clustering (`diarizers.diarization`, `diarizers.flaxspeaker_encoder` & `diarizers.spectral`)**:
    - Standalone pure-PyTorch implementation of [`pyannote/segmentation-3.0`](https://huggingface.co/pyannote/segmentation-3.0) (`PyanNetSegmentation`: SincNet + 4-layer BiLSTM + 7-class powerset classifier, MIT License, with automatic fallback to un-gated mirrors) extracting clean overlapping single-speaker tracks (`powerset_ward`).
    - Standalone pure-PyTorch implementations of [`wq2012/FlaxSpeaker`](https://github.com/wq2012/FlaxSpeaker) **diarization-trained `SimAM-ERes2Conformer`** encoders (`wq2012/univ_full_eres2conformer_xl_diar_adapt` `64.4M`, `xl_diar_pfas` `77.1M`, `v2_diar` `36.3M`, and `xl_diar` `64.4M`, with `cos = 1.0000000` float32 parity against native JAX and automatic per-segment CMVN `flaxspeaker_cmvn_mode="segment"`), [`speechbrain/spkrec-ecapa-voxceleb`](https://huggingface.co/speechbrain/spkrec-ecapa-voxceleb) (`SpeechBrainECAPATDNN`, `20.8M`, `15×` faster on CPU), and **dual-encoder fusion** (`xl_diar_adapt + ECAPA`, `secondary_fusion_weight=0.35`).
-   - **Ward Auto-`K` + Cannot-Link Cosine EM + Balanced Speaker-Centroid Centering + Soft Powerset Stitching** (`powerset_ward`, cutting multi-speaker meeting WDER on ICSI from `23.48% → 6.33%` and AMI from `20.68% → 7.92%`, and reducing `SpkCntMAE` to `0.174`), alongside the clean-room **Symmetric Normalized Laplacian Spectral Clusterer** (`diarization_mode="sliding_spectral"`).
-3. **Sub-Millisecond Frame-Posterior & Turn Alignment + Chunked Prompting (`diarizers.alignment`)**: Soft frame-probability word assignment (`assign_speakers_from_probs`) and float64 turn-overlap fallback (`assign_speakers`), script-aware multilingual tokenization (`tokenize_multilingual_text`), and 4,000-character chunked prompt building (`ChunkedPromptBuilder`).
-4. **Multilingual DiarizationLM Post-Processing & `LG-TPST` (`diarizers.llm` & `diarizers.alignment`)**: Post-processing via **[`diarizers-community/DiarizationLM-Gemma-4-12B-v1`](https://huggingface.co/diarizers-community/DiarizationLM-Gemma-4-12B-v1)** (highest accuracy, default in `best-quality`, `max`, and `balanced`) and **[`diarizers-community/DiarizationLM-Gemma-4-E4B-v2`](https://huggingface.co/diarizers-community/DiarizationLM-Gemma-4-E4B-v2)** (`2×` faster & half the RAM in `fast`), supporting automatic 4-bit `Q4_K_M` GGUF inference on CPU via `llama.cpp` and `bfloat16` Safetensors on GPU via Hugging Face `transformers`, paired with **Myers' (1999) bit-parallel exact word-level Levenshtein alignment (`tpst_align`)**, Hungarian inter-chunk permutation reconciliation, and **Locality-Gated Transcript-Preserving Speaker Transfer (`LG-TPST`)**.
+   - **Ward Auto-`K` + Cannot-Link Cosine EM + Balanced Speaker-Centroid Centering + Soft Powerset Stitching** (`powerset_ward`) + **Two-Threshold Overlap-Aware RTTM Decoding** (`probs_to_rttm_turns`, `primary_threshold=0.40, overlap_threshold=0.55`), alongside the clean-room **Symmetric Normalized Laplacian Spectral Clusterer** (`diarization_mode="sliding_spectral"`).
+4. **Sub-Millisecond Frame-Posterior Alignment, Hybrid RTTM Fusion & Chunked Prompting (`diarizers.alignment`)**: Soft frame-probability word assignment (`assign_speakers_from_probs_with_map` — automatically switching to unsmoothed frame probabilities `prob_smooth_sec=0.0` whenever forced alignment is active), **Acoustic-Margin-Gated Stage 2 + Stage 4 Hybrid Fusion** (`fuse_frame_probs_with_llm`, cutting Strict DER by **`-7.52 pp`** vs `v1.2.0` `to_rttm()`), script-aware multilingual tokenization (`tokenize_multilingual_text`), and 4,000-character chunked prompt building (`ChunkedPromptBuilder`).
+5. **Multilingual DiarizationLM Post-Processing & `LG-TPST` (`diarizers.llm` & `diarizers.alignment`)**: Post-processing via **[`diarizers-community/DiarizationLM-Gemma-4-12B-v1`](https://huggingface.co/diarizers-community/DiarizationLM-Gemma-4-12B-v1)** (highest accuracy, default in `best-quality`, `max`, and `balanced`) and **[`diarizers-community/DiarizationLM-Gemma-4-E4B-v2`](https://huggingface.co/diarizers-community/DiarizationLM-Gemma-4-E4B-v2)** (`2×` faster & half the RAM in `fast`), supporting automatic 4-bit `Q4_K_M` GGUF inference on CPU via `llama.cpp` and `bfloat16` Safetensors on GPU via Hugging Face `transformers`, paired with **Myers' (1999) bit-parallel exact word-level Levenshtein alignment (`tpst_align`)**, Hungarian inter-chunk permutation reconciliation, and **Locality-Gated Transcript-Preserving Speaker Transfer (`LG-TPST`)**.
+6. **Pure-NumPy/SciPy Exact Evaluation (`diarizers.evaluation`)**: Exact continuous-time **DER** (Miss, FA, Confusion) and **JER** (`evaluate_der_jer`, `evaluate_rttm_files`, `parse_rttm`, `parse_uem`, `bootstrap_paired_der_jer_ci`, verified `< 1e-7` parity vs `pyannote.metrics` / NIST `md-eval`) alongside Hungarian **WER**, **WDER**, **cpWER**, and **SpkCntMAE**.
 
 > **Archival Note**: All functionality from the experimental [`diarizers-community/DiarizersLM`](https://github.com/diarizers-community/DiarizersLM) repository has been folded into and superseded by `diarizers` (`v1.0.0+`).
 
-`diarizers` (`v1.2.0`) implements and extends the algorithms described in:
+`diarizers` (`v1.3.0`) implements and extends the algorithms described in:
 - **DiarizationLM**: Quan Wang, Yiling Huang, Guanlong Zhao, Evan Clark, Wei Xia, Hank Liao, *"DiarizationLM: Speaker Diarization Post-Processing with Large Language Models"*, **Interspeech 2024** ([arXiv:2401.03506](https://arxiv.org/abs/2401.03506)).
 - **Turn-to-Diarize**: Wei Xia, Han Lu, Quan Wang, Anshuman Tripathi, Yiling Huang, Ignacio Lopez Moreno, Hasim Sak, *"Turn-to-Diarize: Online Speaker Diarization Constrained by Transformer Transducer Speaker Turn Detection"*, **ICASSP 2022** ([arXiv:2109.11641](https://arxiv.org/abs/2109.11641)).
 - **SpectralCluster**: Quan Wang, Carlton Downey, Li Wan, Philip Andrew Mansfield, Ignacio Lopez Moreno, *"Speaker Diarization with LSTM"*, **ICASSP 2018** ([arXiv:1710.10468](https://arxiv.org/abs/1710.10468)).
@@ -63,15 +67,17 @@ It combines:
 
 ## Configurable Pipeline Profiles (`best-quality`, `max`, `balanced`, `fast`, `acoustic-only`)
 
-Because speaker encoders (`ECAPA` `20.8M` vs. `FlaxSpeaker-v2-Diar` `36.3M` vs. `FlaxSpeaker-XL-Diar-Adapt` `64.4M`, **`10–15×` CPU speed difference**) and DiarizationLM sizes (`Gemma-4-E4B-v2` vs. `Gemma-4-12B-v1`, **`2×` CPU speed and `2×` RAM difference**) span a wide compute-cost spectrum, `diarizers` exposes five readable high-level profiles via `profile=...` (Python) and `--profile ...` (CLI):
+Because speaker encoders (`ECAPA` `20.8M` vs. `FlaxSpeaker-v2-Diar` `36.3M` vs. `FlaxSpeaker-XL-Diar-Adapt` `64.4M`, **`10–15×` CPU speed difference**), offline forced alignment (`Qwen3-ForcedAligner-0.6B`), and DiarizationLM sizes (`Gemma-4-E4B-v2` vs. `Gemma-4-12B-v1`, **`2×` CPU speed and `2×` RAM difference**) span a wide compute-cost spectrum, `diarizers` exposes five readable high-level profiles via `profile=...` (Python) and `--profile ...` (CLI):
 
-| Profile (`--profile` / `profile=`) | Aliases | Stage 2 Acoustic Diarizer (`powerset_ward`) | Stage 4 DiarizationLM | 211-Test Micro / Macro WDER (%) | `SpkCntMAE` | CPU Cost (`Q4_K_M` GGUF) | Best For |
-| :--- | :--- | :--- | :--- | :---: | :---: | :--- | :--- |
-| **`"max"`** | `fusion`, `gpu` | **`FlaxSpeaker-XL-Diar-Adapt + ECAPA` Fusion** (`w=0.35`, `411 ms/seg` CPU) | **`DiarizationLM-Gemma-4-12B-v1`** | **3.79 / 5.14** *(**7.92%** AMI, **2.55%** Fisher)* | **0.174** | `~14.7 GiB` RAM + dual encoder | **Maximum SOTA accuracy & multi-speaker meetings** |
-| **`"best-quality"`** *(default)* | `best`, `quality`, `default`, `flaxspeaker` | **`FlaxSpeaker-XL-Diar-Adapt`** (`64.4M`, segment-CMVN, `386 ms/seg` CPU) | **`DiarizationLM-Gemma-4-12B-v1`** | **3.82 / 5.16** *(**3.53%** CALLHOME, **8.04%** AMI)* | **0.177** | `~14.6 GiB` RAM, `7.5–8.0 tok/s` | **Default single-encoder champion & auto-`K` (`1–10` spk)** |
-| **`"balanced"`** | `ecapa-12b`, `cpu-12b` | `ECAPA-TDNN` (`20.8M`, `25.5 ms/seg` CPU — `15×` faster) | **`DiarizationLM-Gemma-4-12B-v1`** | 3.88 / 5.25 *(Raw: 3.90 / 5.18)* | 0.239 | `~14.3 GiB` RAM, fast CPU encoder | **CPU servers (`>= 24 GiB` RAM) wanting `15×` faster encoder** |
-| **`"fast"`** | `lite`, `cpu`, `e4b` | `ECAPA-TDNN` (`20.8M`, `25.5 ms/seg` CPU) | **`DiarizationLM-Gemma-4-E4B-v2`** | **4.13 / 5.49** *(Raw: 4.18 / 5.48)* | 0.239 | **`~7.6 GiB` RAM, `15.4 tok/s` (`2×` faster)** | **16 GiB RAM laptops, CPU servers & Hugging Face CPU Spaces** |
-| **`"acoustic-only"`** | `no-llm`, `realtime` | `ECAPA-TDNN` (`20.8M`, `25.5 ms/seg` CPU) | `None` *(disabled)* | 5.65 / 6.96 *(5.59 / 6.82 w/ `xl_diar_adapt`)* | 0.239 | **`< 2.0 GiB` RAM, no LLM latency** | **Ultra-low-resource / real-time CPU transcription** |
+| Profile (`--profile` / `profile=`) | Aliases | Word Aligner (`Stage 1.5`) | Stage 2 Acoustic Diarizer (`powerset_ward`) | Stage 4 DiarizationLM | 211-Test Micro / Macro WDER (%) | Strict / NIST DER (%) | `SpkCntMAE` | Best For |
+| :--- | :--- | :--- | :--- | :--- | :---: | :---: | :---: | :--- |
+| **`"max"`** | `fusion`, `gpu` | **`Qwen3-ForcedAligner-0.6B`** *(default ON)* | **`FlaxSpeaker-XL-Diar-Adapt + ECAPA` Fusion** (`w=0.35`) | **`DiarizationLM-Gemma-4-12B-v1`** | **3.47 / 4.69** *(**7.01%** AMI, **2.39%** Fisher)* | **22.85 / 7.79** *(**7.27** non-ovl)* | **0.174** | **Maximum SOTA WDER, DER/JER & meetings** |
+| **`"best-quality"`** *(default)* | `best`, `quality`, `default`, `flaxspeaker` | **`Qwen3-ForcedAligner-0.6B`** *(default ON)* | **`FlaxSpeaker-XL-Diar-Adapt`** (`64.4M`, segment-CMVN) | **`DiarizationLM-Gemma-4-12B-v1`** | **3.52 / 4.71** *(**3.45%** CALLHOME, **7.18%** AMI)* | **22.82 / 7.84** *(**7.29** non-ovl)* | **0.177** | **Default single-encoder champion & auto-`K`** |
+| **`"balanced"`** | `ecapa-12b`, `cpu-12b` | **`Qwen3-ForcedAligner-0.6B`** *(default ON)* | `ECAPA-TDNN` (`20.8M`, `15×` faster CPU encoder) | **`DiarizationLM-Gemma-4-12B-v1`** | **3.54 / 4.77** *(**5.59%** ICSI)* | **23.12 / 7.97** *(**7.43** non-ovl)* | 0.239 | **CPU servers (`>= 24 GiB` RAM), fast encoder** |
+| **`"fast"`** | `lite`, `cpu`, `e4b` | `None` *(optional `--word-aligner qwen3`)* | `ECAPA-TDNN` (`20.8M`) | **`DiarizationLM-Gemma-4-E4B-v2`** | **4.13 / 5.49** *(**3.71 / 5.01** w/ Fusion+Qwen3)* | 23.17 / 7.97 | 0.239 | **16 GiB laptops, CPU servers & Spaces (`~7.6 GiB` RAM)** |
+| **`"acoustic-only"`** | `no-llm`, `realtime` | `None` *(optional)* | `ECAPA-TDNN` (`20.8M`) | `None` *(disabled)* | 5.65 / 6.96 | **23.19 / 8.03** | 0.239 | **Ultra-low-resource / real-time CPU (`<2 GiB` RAM)** |
+
+*(Note: When `Qwen3-ForcedAligner-0.6B` is enabled by a profile default and neither `qwen-asr` nor `audiocpp_cli` is installed, `diarizers` emits a `RuntimeWarning` and gracefully falls back to Whisper timestamps. Install via `pip install "diarizers[align]"` or pass `word_aligner=None` / `--word-aligner none` to opt out cleanly.)*
 
 ---
 
@@ -81,23 +87,29 @@ Because speaker encoders (`ECAPA` `20.8M` vs. `FlaxSpeaker-v2-Diar` `36.3M` vs. 
 Audio (WAV / FLAC / MP3 / 16 kHz mono NumPy array)
   ├──> Stage 1: ASR Backend (diarizers.asr)
   │      └── WhisperWordASR (openai/whisper-large-v3-turbo) or AudioCppASR (Qwen3-ASR)
-  │            ──> WordSegments [start, end, word]
+  │            ──> Coarse WordSegments [start, end, word]
+  │                  │
+  │                  ▼
+  │    Stage 1.5: Offline Forced Alignment (diarizers.forced_alignment, default in best-quality/max/balanced)
+  │      └── Qwen3ForcedAligner / AudioCppForcedAligner (Qwen/Qwen3-ForcedAligner-0.6B)
+  │            ├── Natural-pause ~30s chunking + Levenshtein DP 1-to-1 reconciliation (100% word preservation)
+  │            └── Exact acoustic WordSegments [start, end, word]
   │
   └──> Stage 2: Powerset Speaker Diarization Backend (diarizers.diarization, flaxspeaker_encoder & spectral)
          ├── PyanNetSegmentation (pyannote/segmentation-3.0 overlapping 10s powerset clean-speaker masks)
-         ├── Speaker Encoder: SpeechBrainECAPATDNN (best-quality/fast) or FlaxSpeakerERes2Conformer (max)
+         ├── Speaker Encoder: FlaxSpeakerERes2Conformer (best-quality/max), SpeechBrainECAPATDNN (balanced/fast),
+         │                    or Dual-Encoder Fusion (max)
          └── powerset_ward: Ward Auto-K + Cannot-Link Cosine EM + Balanced Centering + Soft Powerset Stitching
-               (or legacy diarization_mode="sliding_spectral" Symmetric Normalized Laplacian SpectralClusterer)
-               ──> Frame Speaker Posteriors P(t, k) & SpeakerTurns [start, end, speaker]
+               ──> Continuous Frame Posteriors P(t, k) (raw & smoothed) + Two-Threshold Overlap-Aware Turns
                      │
                      ▼
        Stage 3: Soft Posterior Alignment & Chunked Prompt Builder (diarizers.alignment)
-         ├── assign_speakers_from_probs / assign_speakers (Sub-ms soft posterior integration + midpoint fallback)
+         ├── assign_speakers_from_probs_with_map (raw P when forced-aligned, smoothed P otherwise)
          └── ChunkedPromptBuilder (4,000-char or UTF-8 byte windows, Gemma-4 turn formatting)
                      │
                      ▼
        Stage 4: DiarizationLM Post-Processing & LG-TPST (diarizers.llm & diarizers.alignment)
-         ├── DiarizationLMRefiner (12B-v1 in 'best-quality'/'max' | E4B-v2 in 'fast')
+         ├── DiarizationLMRefiner (12B-v1 in 'best-quality'/'max'/'balanced' | E4B-v2 in 'fast')
          │     ├── CPU Auto Backend: llama-cpp-python (Q4_K_M GGUF + flash_attn)
          │     └── GPU Backend: Hugging Face transformers (bfloat16 model.safetensors)
          ├── Hungarian Inter-Chunk Speaker Permutation Reconciliation
@@ -105,7 +117,10 @@ Audio (WAV / FLAC / MP3 / 16 kHz mono NumPy array)
          └── Locality-Gated Speaker Transfer (LG-TPST)
                      │
                      ▼
-       DiarizedTranscript (Diarized Text, NIST RTTM, SRT, WebVTT, JSON)
+       Stage 5 (Export): Acoustic-Margin-Gated Hybrid RTTM Fusion & Multi-Format Exports
+         ├── fuse_frame_probs_with_llm (injects Stage 4 swaps where acoustic margin <= 0.50; preserves overlap)
+         ├── probs_to_rttm_turns (two-threshold overlap-aware or non-overlapping NIST RTTM)
+         └── DiarizedTranscript (Diarized Text, Overlap-Aware Hybrid RTTM, SRT, WebVTT, JSON)
 ```
 
 ---
@@ -132,40 +147,55 @@ All metrics below are **micro-averaged** across the full evaluation splits (`172
 
 *(Note: In accordance with dataset licensing policies, raw LDC/benchmark audio and intermediate decoded transcripts are not redistributed in this repository.)*
 
-### What's New in `v1.2.0`: Diarization-Trained `FlaxSpeaker` Checkpoints, Per-Segment CMVN & Dual-Encoder Fusion
+### What's New in `v1.3.0`: `Qwen3-ForcedAligner-0.6B`, Exact `DER`/`JER` & Overlap-Aware Hybrid RTTM
 
-`diarizers` `v1.2.0` integrates the new **diarization-trained [`FlaxSpeaker`](https://huggingface.co/collections/wq2012/flaxspeaker) `SimAM-ERes2Conformer` models** (`univ_full_eres2conformer_xl_diar_adapt`, `xl_diar_pfas`, `v2_diar`, and `xl_diar`), pushing end-to-end **Micro WDER from `3.88% → 3.79%` (`5.14%` Macro WDER)** and cutting **speaker-count error (`SpkCntMAE`) by `-27%` (`0.239 → 0.174`)**:
+`diarizers` `v1.3.0` solves two core limitations of ASR-driven diarization pipelines — **coarse ASR-interpolated word timestamps** and **word-only RTTM exports missing overlapping speech and acoustic VAD boundaries** — pushing end-to-end **Micro WDER from `3.79% → 3.47%` (`4.69%` Macro WDER)** and cutting **Strict Macro DER by `-7.52 pp` (`30.35% → 22.85%`)** and **NIST Macro DER by `-3.83 pp` (`11.57% → 7.79%`, or `7.27%` in non-overlapping mode)**:
 
-1. **Diarization-Adapted `FlaxSpeaker` Checkpoints + Per-Segment CMVN (`flaxspeaker_cmvn_mode="segment"`, `ward_merge_threshold=0.75`)**: Unlike legacy VoxCeleb-only models (`crop_frames="140-200"`), the new `*_diar*` models were trained on variable-length `0.9s–2.2s` conversational turns (`Fisher + AMI + ICSI + CALLHOME`) with per-crop CMVN. Automatically switching `flaxspeaker_cmvn_mode="auto"` to `"segment"` for `*_diar*` checkpoints (`is_flaxspeaker_diar_model_id`) cuts `SpkCntMAE` from `0.261 → 0.177` (`-32%`), improves **unconstrained `K ∈ [1..10]` auto-clustering by `-0.59 pp` WDER (`6.72% → 6.13%`)**, and improves single-encoder `+ 12B-v1` accuracy to **`3.82%` micro / `5.16%` macro WDER** (`FLAXSPEAKER_XL_DIAR_PRESET`, now default in `profile="best-quality"`). Compact `36.3M` `univ_full_eres2conformer_v2_diar` (`FLAXSPEAKER_V2_DIAR_PRESET`, `1.57×` faster on CPU than XL) also reaches **`3.85%` micro / `5.21%` macro WDER** (`3.51%` CALLHOME).
-2. **Dual-Encoder Powerset Fusion (`FLAXSPEAKER_DIAR_ECAPA_FUSION_PRESET` in `profile="max"`)**: Concatenating L2-normalized `xl_diar_adapt` (`256-D`, segment-CMVN) and `ECAPA-TDNN` (`192-D`, recording-CMVN) track embeddings ($[\sqrt{1-w}\,e_1,\; \sqrt{w}\,e_2]$, $w=0.35$, `ward_merge_threshold=0.72`) achieves a **statistically significant acoustic improvement over both `ECAPA` (`p = 0.0126` WDER, `p = 0.0020` cpWER) and legacy `FlaxSpeaker-XL` (`p = 0.0042` WDER, `p = 0.0008` cpWER)** while adding only `+6.6%` encoder time (`+25.5 ms/seg`), reaching **`3.79%` micro / `5.14%` macro WDER** and **`7.92%` WDER on AMI `Mix-Headset`** (first open-source config under `8.00%` on AMI).
-3. **5-Tier Quality/Speed Profiles (`max`, `best-quality`, `balanced`, `fast`, `acoustic-only`) & Automatic Encoder Calibration (`adapt_preset_for_encoder`)**: Preserves the fast CPU `ECAPA + 12B-v1` recipe as `profile="balanced"` (`15×` faster encoder) alongside `profile="fast"` (`ECAPA + E4B-v2`, `~7.6 GiB` RAM) and `profile="acoustic-only"` (`<2 GiB` RAM), and automatically calibrates CMVN mode and Ward thresholds whenever `--encoder-model` is overridden on the CLI.
+1. **Offline Word-Level Forced Alignment (`Qwen/Qwen3-ForcedAligner-0.6B`, enabled by default in `best-quality`, `max`, and `balanced`)**: Replaces Whisper character-proportional word interpolation with exact acoustic word boundaries (`Qwen3ForcedAligner` / `AudioCppForcedAligner`) via natural-pause `~30s` chunking and 1-to-1 Levenshtein DP reconciliation (`99.98%` matched words across `395,782` test words, `100%` ASR word preservation). When forced alignment runs, Stage 3 automatically uses unsmoothed frame posteriors (`prob_smooth_sec=0.0`), reducing **AMI WDER by `-0.91 pp` (`7.92% → 7.01%`)**, **ICSI WDER by `-0.73 pp` (`6.53% → 5.80%`)**, and **211-recording Micro WDER by `-0.32 pp` (`p = 0.0000`)** across all four tested encoder × LLM combinations (`10,000`-resample paired cluster bootstrap). Even `4B` **`E4B-v2` + `Qwen3-ForcedAligner`** (`3.71%` Micro / `5.01%` Macro WDER) now outperforms `v1.2.0`'s `12B-v1` + Whisper-interpolated timestamps (`3.79% / 5.14%`).
+2. **Exact Continuous-Time `DER` & `JER` Evaluator (`diarizers.evaluation`)**: Pure-NumPy/SciPy continuous-time interval algebra + optimal Hungarian speaker mapping (`parse_rttm`, `parse_uem`, `evaluate_der_jer`, `aggregate_der_jer`, `evaluate_rttm_files`, `bootstrap_paired_der_jer_ci`) verified to **`< 1e-7` absolute error** against `pyannote.metrics` and NIST `md-eval`, supporting both Strict (`collar=0.0, skip_overlap=False`) and NIST (`collar=0.25, skip_overlap=True`) protocols directly from Python and `diarizers evaluate --ref-rttm ... --hyp-rttm ...`.
+3. **Two-Threshold Overlap-Aware Decoding & Acoustic-Margin-Gated Stage 2 + Stage 4 Hybrid RTTM (`to_rttm(mode="auto"|"hybrid"|"acoustic"|"words", allow_overlap=True)`)**: Preserves Stage 2's continuous `~17 ms` powerset VAD and simultaneous overlap detection (`primary_threshold=0.40, overlap_threshold=0.55`, cutting Strict DER `-3.93 pp` over `v1.2.0` Stage 2 argmax) while injecting Stage 4 `DiarizationLM` speaker corrections on ambiguous acoustic frames (`p_old - p_new <= 0.50`). Across all four tested encoder × LLM systems, `Qwen3-ForcedAligner` + Hybrid Fusion is the **only** strategy that statistically significantly beats calibrated acoustic Stage 2 on Strict DER (`p <= 0.0112`), Strict JER (`p <= 0.0118`), and NIST DER (`p <= 0.0054`) — whereas without forced alignment, Stage 4 hybrid fusion does not reach statistical significance on Strict DER (`p = 0.259–0.951`).
 
-### Table 0: End-to-End `diarizers` `v1.2.0` (`powerset_ward`) Benchmark (`211` Held-Out Test Recordings, `bfloat16`)
+*(Prior `v1.2.0` upgrades remain included: diarization-adapted [`FlaxSpeaker`](https://huggingface.co/collections/wq2012/flaxspeaker) `SimAM-ERes2Conformer` encoders with automatic per-segment CMVN, `XL-Diar-Adapt + ECAPA` dual-encoder fusion, `SpkCntMAE = 0.174`, and 5-tier profiles.)*
 
-All speaker counts are estimated **automatically without oracle `K`** (`FISHER` `K=2` telephony preset unless marked `K ∈ [1..10]`, `CALLHOME` `[2..6]`, `ICSI` `[2..10]`, `AMI` `[3..5]`). All `powerset_ward` and fusion hyperparameters were locked on a disjoint 60-recording dev set before blind held-out evaluation.
+### Table 0a: End-to-End `diarizers` `v1.3.0` (`WDER` & `cpWER` on `211` Held-Out Test Recordings, `bfloat16`)
 
-| Frontend + DiarizationLM (`Mode`) | Fisher (172) WDER / cpWER (%) | CALLHOME (20) WDER / cpWER (%) | ICSI (3) WDER / cpWER (%) | AMI (16) WDER / cpWER (%) | Micro WDER / Macro WDER (%) | SpkCntMAE (Macro) |
+All speaker counts are estimated **automatically without oracle `K`** (`FISHER` `K=2` telephony preset unless marked `K ∈ [1..10]`, `CALLHOME` `[2..6]`, `ICSI` `[2..10]`, `AMI` `[3..5]`). All alignment, smoothing, fusion, and threshold hyperparameters were calibrated strictly on a disjoint 60-recording dev set (`19.0h`) and frozen prior to blind held-out evaluation on all `211` test recordings (`42.16h`, `395,782` words).
+
+| Frontend + Aligner + DiarizationLM (`Mode`) | Fisher (172) WDER / cpWER (%) | CALLHOME (20) WDER / cpWER (%) | ICSI (3) WDER / cpWER (%) | AMI (16) WDER / cpWER (%) | Micro WDER / Macro WDER (%) | SpkCntMAE (Macro) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
 | **`v1.0.1` (`sliding_spectral` + `ECAPA`) Base** | 4.35 / 24.78 | 9.42 / 32.42 | 23.48 / 59.55 | 20.68 / 51.44 | 8.64 / 14.48 | 1.018 |
 | `v1.0.1` + `E4B-v1` (`Raw-TPST`) | 2.64 / 21.96 | 4.84 / 25.87 | 23.11 / 59.44 | 20.09 / 50.91 | 7.10 / 12.67 | 1.018 |
-| **`ECAPA` (`powerset_ward`, `acoustic-only` / `balanced` / `fast`) Base** | 4.49 / 24.58 | 6.07 / 26.81 | 7.82 / 40.14 | 9.48 / 35.68 | 5.65 / 6.96 | 0.239 |
-| `ECAPA` + **`E4B-v2`** (`LG-TPST`, `profile="fast"`) | 2.86 / 22.16 | 4.05 / 24.85 | 6.59 / 39.25 | 8.45 / 34.84 | 4.13 / 5.49 | 0.239 |
-| `ECAPA` + **`12B-v1`** (`LG-TPST`, `profile="balanced"`) | 2.61 / 21.85 | 3.75 / 24.30 | 6.50 / 39.19 | 8.11 / 34.44 | 3.88 / 5.25 | 0.239 |
-| **Legacy `FlaxSpeaker-XL` (VoxCeleb) Base** | 4.51 / 24.59 | 5.75 / 26.55 | 7.80 / 40.14 | 9.65 / 35.69 | 5.68 / 6.93 | 0.261 |
-| Legacy `FlaxSpeaker-XL` + **`12B-v1`** (`LG-TPST`) | 2.65 / 21.87 | 3.57 / 24.33 | **6.39 / 39.08** | 8.19 / 34.43 | 3.90 / 5.20 | 0.249 |
-| **`FlaxSpeaker-V2-Diar` (`36.3M`, `_seg`) Base** | 4.44 / 24.50 | **5.49 / 26.38** | 7.90 / 40.23 | 9.53 / 35.76 | 5.61 / 6.84 | 0.190 |
-| `FlaxSpeaker-V2-Diar` + **`E4B-v2`** (`LG-TPST`) | 2.81 / 22.08 | 4.09 / 24.84 | 6.73 / 39.44 | 8.48 / 34.87 | 4.12 / 5.53 | 0.190 |
-| `FlaxSpeaker-V2-Diar` + **`12B-v1`** (`LG-TPST`) | 2.56 / 21.79 | **3.51** / 24.27 | 6.58 / 39.25 | 8.19 / 34.51 | 3.85 / 5.21 | 0.190 |
-| **`FlaxSpeaker-XL-Diar-Adapt` (`64.4M`, `_seg`) Base** | 4.44 / 24.51 | 5.57 / 26.62 | **7.74 / 40.09** | 9.51 / 35.65 | 5.59 / 6.82 | 0.177 |
-| `FlaxSpeaker-XL-Diar-Adapt` + **`E4B-v2`** (`LG-TPST`) | 2.84 / 22.11 | **3.88** / 24.75 | **6.58** / 39.25 | 8.41 / 34.77 | 4.10 / 5.43 | 0.177 |
-| **`FlaxSpeaker-XL-Diar-Adapt` + `12B-v1` (`LG-TPST`, `profile="best-quality"`)** | 2.56 / **21.78** | 3.53 / 24.21 | 6.50 / 39.17 | 8.04 / 34.37 | **3.82 / 5.16** | 0.177 |
-| **`FlaxSpeaker-XL-Diar-PFAS` (`77.1M`, `_seg`) + `12B-v1` (`LG-TPST`)** | 2.56 / **21.78** | 3.53 / 24.21 | 6.50 / 39.17 | 8.04 / 34.37 | **3.81 / 5.16** | 0.177 |
-| **`XL-Diar-Adapt + ECAPA` Fusion (`w=0.35`) Base** | **4.43 / 24.47** | 5.66 / 26.57 | 7.85 / 40.17 | **9.28 / 35.42** | **5.56 / 6.81** | **0.174** |
-| `XL-Diar-Adapt + ECAPA` Fusion + **`E4B-v2`** (`LG-TPST`) | **2.80 / 22.08** | 4.03 / 24.70 | 6.80 / 39.42 | **8.21 / 34.54** | **4.06 / 5.46** | **0.174** |
-| **`XL-Diar-Adapt + ECAPA` Fusion + `12B-v1` (`LG-TPST`, `profile="max"`)** | **2.55 / 21.78** | 3.57 / **24.12** | 6.53 / 39.21 | **7.92 / 34.24** | **3.79 / 5.14** | **0.174** |
-| *Unconstrained `K ∈ [1..10]`: `XL-Diar-Adapt` + `12B-v1` (`LG-TPST`)* | *3.05 / 22.15* | *3.53 / 24.21* | *6.50 / 39.17* | *8.04 / 34.37* | *4.17 / 5.28* | *0.216* |
+| **`ECAPA` (`powerset_ward`, `acoustic-only`) Base (Whisper ts)** | 4.49 / 24.58 | 6.07 / 26.81 | 7.82 / 40.14 | 9.48 / 35.68 | 5.65 / 6.96 | 0.239 |
+| `ECAPA` + Whisper ts + **`E4B-v2`** (`LG-TPST`, `profile="fast"`) | 2.86 / 22.16 | 4.05 / 24.85 | 6.59 / 39.25 | 8.45 / 34.84 | 4.13 / 5.49 | 0.239 |
+| `ECAPA` + Whisper ts + **`12B-v1`** (`LG-TPST`, `v1.2.0 balanced`) | 2.61 / 21.85 | 3.75 / 24.30 | 6.50 / 39.19 | 8.11 / 34.44 | 3.88 / 5.25 | 0.239 |
+| `FlaxSpeaker-V2-Diar` (`36.3M`) + Whisper ts + **`12B-v1`** (`LG-TPST`) | 2.56 / 21.79 | 3.51 / 24.27 | 6.58 / 39.25 | 8.19 / 34.51 | 3.85 / 5.21 | 0.190 |
+| `FlaxSpeaker-XL-Diar-Adapt` + Whisper ts + **`12B-v1`** (`v1.2.0 best-quality`) | 2.56 / 21.78 | 3.53 / 24.21 | 6.50 / 39.17 | 8.04 / 34.37 | 3.82 / 5.16 | 0.177 |
+| `XL-Diar-Adapt + ECAPA` Fusion + Whisper ts + **`12B-v1`** (`v1.2.0 max`) | 2.55 / 21.78 | 3.57 / 24.12 | 6.53 / 39.21 | 7.92 / 34.24 | 3.79 / 5.14 | **0.174** |
+| **`XL-Diar-Adapt + ECAPA` Fusion + `Qwen3-Align` Base (`v1.3.0` S3)** | 3.77 / 23.62 | 5.24 / 26.07 | 6.45 / 38.80 | 7.69 / 34.18 | 4.66 / 5.79 | **0.174** |
+| **`XL-Diar-Adapt + ECAPA` Fusion + `Qwen3-Align` + `E4B-v2`** (`LG-TPST`) | 2.60 / 21.83 | 4.11 / 24.80 | 6.04 / 38.34 | 7.29 / 33.77 | 3.71 / 5.01 | **0.174** |
+| **`ECAPA` + `Qwen3-Align` + `12B-v1` (`v1.3.0 profile="balanced"`)** | 2.44 / 21.63 | 3.81 / 24.36 | **5.59 / 37.99** | 7.23 / 33.65 | **3.54 / 4.77** | 0.239 |
+| **`FlaxSpeaker-XL-Diar-Adapt` + `Qwen3-Align` + `12B-v1` (`v1.3.0 profile="best-quality"`)** | 2.43 / 21.61 | **3.45 / 24.18** | 5.76 / 38.16 | 7.18 / 33.64 | **3.52 / 4.71** | 0.177 |
+| **`XL-Diar-Adapt + ECAPA` Fusion + `Qwen3-Align` + `12B-v1` (`v1.3.0 profile="max"`)** | **2.39 / 21.58** | 3.56 / 24.35 | 5.80 / 38.12 | **7.01 / 33.47** | **3.47 / 4.69** | **0.174** |
+| *Unconstrained `K ∈ [1..10]`: `XL-Diar-Adapt` + Whisper ts + `12B-v1`* | *3.05 / 22.15* | *3.53 / 24.21* | *6.50 / 39.17* | *8.04 / 34.37* | *4.17 / 5.28* | *0.216* |
 
-*All `cpWER` values above use the **full all-speaker reference denominator** (`FISHER=323,413`, `CALLHOME=18,957`, `ICSI=33,255`, `AMI=88,826` words, counting unmapped reference speakers as full deletions). Across all 211 test utterances (`10,000`-resample paired cluster bootstrap): **`XL-Diar-Adapt + ECAPA` Fusion** significantly outperforms both `ECAPA` (`ΔWDER = -0.092 pp [-0.169, -0.020], p = 0.0126`; `ΔcpWER = -0.114 pp [-0.200, -0.038], p = 0.0020`) and legacy `FlaxSpeaker-XL` (`ΔWDER = -0.122 pp [-0.216, -0.035], p = 0.0042`; `ΔcpWER = -0.116 pp [-0.188, -0.047], p = 0.0008`), while single-encoder `XL-Diar-Adapt` (`64.4M`) matches `77.1M` `XL-Diar-PFAS` within `0.01 pp` (`3.82%` vs `3.81%`) with `16.4%` fewer parameters and cuts speaker-count `SpkCntMAE` from `0.261 → 0.177` (`-32%`).*
+*All `cpWER` values above use the **full all-speaker reference denominator** (`FISHER=323,413`, `CALLHOME=18,957`, `ICSI=33,255`, `AMI=88,826` words, counting unmapped reference speakers as full deletions) with standard Whisper text normalization. On exact paired unnormalized `diarizers.evaluation.evaluate_utterance` comparisons (`10,000`-resample paired cluster bootstrap), adding **`Qwen3-ForcedAligner-0.6B`** yields `p = 0.0000` on Micro WDER and `p <= 0.0010` on Macro WDER across all four systems (`max`: `-0.32 pp [-0.43, -0.21]` Micro WDER, `-0.44 pp [-0.72, -0.12]` Macro WDER; `best-quality`: `-0.29 pp` Micro / `-0.46 pp` Macro; `balanced`: `-0.34 pp` Micro / `-0.48 pp` Macro; `Fusion + E4B-v2`: `-0.36 pp` Micro / `-0.46 pp` Macro).*
+
+### Table 0b: Continuous-Time Exact `DER` & `JER` Benchmark (`211` Held-Out Test Recordings)
+
+Evaluated with `diarizers.evaluation.evaluate_der_jer` over full-recording `[0, duration]` UEMs (Macro-averaged across Fisher `172`, CALLHOME `20`, ICSI `3`, AMI `16`). **Strict** uses `collar=0.0, skip_overlap=False`; **NIST** uses `collar=0.25s` per side (`±0.25s`) and `skip_overlap=True`:
+
+| RTTM Strategy (`to_rttm(...)` / Stage 2) | Strict Macro DER (%) *(Miss / FA / Conf)* | Strict Macro JER (%) | NIST Macro DER (%) | NIST Macro JER (%) | Fisher (Str / NIST) | CALLHOME (Str / NIST) | ICSI (Str / NIST) | AMI (Str / NIST) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `v1.2.0` default `to_rttm()` (Whisper words, `max`) | 30.35 *(16.8 / 9.6 / 4.0)* | 33.18 | 11.57 | 15.12 | 23.2 / 4.7 | 27.1 / 8.6 | 33.7 / 9.0 | 37.4 / 23.9 |
+| `v1.3.0` `to_rttm(mode="words", max_gap_sec=2.0, pad_sec=0.1)` (`Qwen3`, `max`) | 28.89 *(19.9 / 5.8 / 3.2)* | 32.70 | 9.88 | 14.46 | 22.3 / 4.8 | 27.2 / 9.4 | 36.2 / 12.7 | 29.9 / 12.6 |
+| `v1.2.0` Stage 2 argmax (`sm=0.25, p=0.05`, `max`) | 26.84 *(14.1 / 9.1 / 3.7)* | 29.74 | 8.23 | 12.15 | **18.4 / 2.6** | 26.9 / 8.9 | 32.4 / 8.1 | 29.7 / 13.3 |
+| `v1.3.0` `to_rttm(mode="acoustic", allow_overlap=True)` (`max`, Stage 2 only) | 22.91 *(16.0 / 3.8 / 3.1)* | 26.95 | 7.87 | 11.26 | 24.2 / 9.4 | 18.5 / 7.7 | 29.7 / 8.1 | 19.3 / 6.3 |
+| **`v1.3.0` `to_rttm(mode="hybrid", allow_overlap=True)` (`profile="balanced"`)** | 23.12 | 27.37 | 7.97 | 11.72 | — | — | — | — |
+| **`v1.3.0` `to_rttm(mode="hybrid", allow_overlap=True)` (`profile="best-quality"`, Default)** | **22.82** | 27.13 | 7.84 | 11.50 | — | — | — | — |
+| **`v1.3.0` `to_rttm(mode="hybrid", allow_overlap=True)` (`profile="max"`)** | **22.85** *(16.0 / 3.8 / **3.0**)* | **26.84** | 7.79 | 11.06 | 24.0 / 9.2 | **18.4** / 7.6 | **29.6** / 8.1 | **19.3** / 6.3 |
+| **`v1.3.0` `to_rttm(mode="hybrid", allow_overlap=False)` (`profile="max"`, Non-Overlap)** | 25.30 *(19.8 / 2.8 / **2.6**)* | 29.04 | **7.27** | **10.62** | 26.4 / 8.9 | 20.1 / **7.1** | 31.5 / **7.0** | 23.1 / **6.0** |
+
+*Paired 10,000-resample cluster bootstrap on `profile="max"`: `v1.3.0` default Hybrid RTTM beats `v1.2.0` `to_rttm()` by **`-7.52 pp [-8.62, -6.52]` Strict DER (`p = 0.0000`)**, **`-6.34 pp` Strict JER (`p = 0.0000`)**, and **`-3.83 pp` NIST DER (`p = 0.0000`)**; beats `Qwen3` word-only RTTM by **`-6.04 pp` Strict DER (`p = 0.0000`)**; and beats calibrated acoustic Stage 2 (`mode="acoustic"`) by **`-0.06 pp` Strict DER (`p = 0.0014`)**, **`-0.11 pp` Strict JER (`p = 0.0010`)**, and **`-0.07 pp` NIST DER (`p = 0.0002`)** (replicated across all 4 encoder × LLM configurations).*
 
 **`DiarizationLM` CPU `Q4_K_M` Memory & Speed Comparison (`llama.cpp`, `n_ctx=6144`)**:
 
@@ -173,8 +203,8 @@ All speaker counts are estimated **automatically without oracle `K`** (`FISHER` 
 | :--- | :---: | :---: | :---: | :---: | :--- |
 | Acoustic Baseline (`ECAPA` `powerset_ward`) | 5.65 / 6.96 | — | — | — | `profile="acoustic-only"` |
 | `DiarizationLM-Gemma-4-E4B-v1` | 4.16 / 5.77 | 5.30 GB | `7.59 GiB` | `15.1 tok/s` | Legacy (superseded by `E4B-v2`) |
-| **`DiarizationLM-Gemma-4-E4B-v2`** | **4.13 / 5.49** *(multilingual)* | 5.30 GB | **`7.58 GiB`** | **`15.4 tok/s`** | **`profile="fast"` (16 GiB RAM / CPU / Spaces)** |
-| **`DiarizationLM-Gemma-4-12B-v1`** | **3.88 / 5.25** *(**3.82 / 5.16** `best-quality`, **3.79 / 5.14** `max`)* | 7.38 GB | **`14.30 GiB`** | `7.5–8.0 tok/s` | **`profile="best-quality"` (Default), `"max"` & `"balanced"`** |
+| **`DiarizationLM-Gemma-4-E4B-v2`** | **4.13 / 5.49** *(**3.71 / 5.01** w/ Fusion+Qwen3)* | 5.30 GB | **`7.58 GiB`** | **`15.4 tok/s`** | **`profile="fast"` (16 GiB RAM / CPU / Spaces)** |
+| **`DiarizationLM-Gemma-4-12B-v1`** | **3.54 / 4.77** *(**3.52 / 4.71** `best-quality`, **3.47 / 4.69** `max`)* | 7.38 GB | **`14.30 GiB`** | `7.5–8.0 tok/s` | **`profile="best-quality"` (Default), `"max"` & `"balanced"`** |
 
 ### Table 1: Open-Source Frontend (`diarizers` v1.0.1 Legacy Baseline) + `DiarizationLM-Gemma-4-E4B-v1`
 
@@ -247,19 +277,21 @@ For reference, below is the performance of [`diarizers-community/DiarizationLM-G
 ### Install from PyPI
 
 ```bash
-# Core package (ASR + ECAPA-TDNN + PyanNetSegmentation + SpectralClusterer + TPST/LG-TPST + Metrics)
+# Core package (ASR + ECAPA-TDNN + PyanNetSegmentation + FlaxSpeaker + DER/JER + TPST/LG-TPST)
 pip install diarizers
 
-# With optional GGUF CPU LLM inference & LoRA fine-tuning dependencies
-pip install "diarizers[audio,llm]"
+# Recommended full installation (adds Qwen3-ForcedAligner-0.6B + GGUF CPU LLM + scikit-learn)
+pip install "diarizers[align,audio,llm]"
 ```
+
+*(Optional fast CPU forced alignment: if [`audio.cpp`](https://github.com/audio-cpp/audio.cpp)'s `audiocpp_cli` is on `PATH` or set via `DIARIZERS_AUDIOCPP_CLI`, `Qwen3ForcedAligner(backend="auto")` automatically runs `qwen3-forced-aligner-0.6b-f16.gguf` on CPU without requiring `qwen-asr`.)*
 
 ### Install from Source
 
 ```bash
 git clone https://github.com/diarizers-community/diarizers.git
 cd diarizers
-pip install -e ".[audio,llm,dev]"
+pip install -e ".[align,audio,llm,dev]"
 ```
 
 ---
@@ -268,30 +300,37 @@ pip install -e ".[audio,llm,dev]"
 
 ### 1. One-Liner End-to-End Python API (`DiarizersPipeline.from_pretrained`)
 
-Run the full 4-stage pipeline on any WAV/MP3/FLAC file or 16 kHz NumPy waveform using a high-level `profile` (`"best-quality"`, `"max"`, `"balanced"`, `"fast"`, or `"acoustic-only"`):
+Run the full pipeline on any WAV/MP3/FLAC file or 16 kHz NumPy waveform using a high-level `profile` (`"best-quality"`, `"max"`, `"balanced"`, `"fast"`, or `"acoustic-only"`):
 
 ```python
 import diarizers
 
-# 1. Default ("best-quality"): Whisper-large-v3-turbo + FlaxSpeaker-XL-Diar-Adapt + Gemma-4-12B-v1
-#    On CPU, backend="auto" automatically uses the quantized Q4_K_M GGUF when llama-cpp-python is installed!
+# 1. Default ("best-quality"): Whisper-large-v3-turbo + Qwen3-ForcedAligner-0.6B +
+#    FlaxSpeaker-XL-Diar-Adapt + DiarizationLM-Gemma-4-12B-v1 (3.52% WDER, 22.82% Strict DER)
+#    On CPU, backend="auto" automatically uses Q4_K_M GGUF when llama-cpp-python is installed!
 pipe = diarizers.DiarizersPipeline.from_pretrained()
 
 # 2. Or select a quality / speed / hardware profile:
-#    - profile="max":           FlaxSpeaker-XL-Diar-Adapt + ECAPA fusion + Gemma-4-12B-v1 (3.79% WDER SOTA)
-#    - profile="balanced":      15x faster ECAPA encoder + Gemma-4-12B-v1 (3.88% WDER)
-#    - profile="fast":          2x faster LLM & ~7.6 GiB RAM (ECAPA + Gemma-4-E4B-v2, 4.13% WDER)
-#    - profile="acoustic-only": ECAPA powerset_ward without LLM (<2 GiB RAM)
+#    - profile="max":           XL-Diar-Adapt + ECAPA fusion + Qwen3-Align + 12B-v1 (3.47% WDER SOTA)
+#    - profile="balanced":      15x faster ECAPA + Qwen3-Align + 12B-v1 (3.54% WDER)
+#    - profile="fast":          2x faster LLM & ~7.6 GiB RAM (ECAPA + E4B-v2, aligner OFF by default)
+#    - profile="acoustic-only": ECAPA powerset_ward without LLM (<2 GiB RAM, 23.19% Strict DER)
 pipe_fast = diarizers.DiarizersPipeline.from_pretrained(profile="fast")
+
+# Override word_aligner explicitly if desired (e.g. disable on best-quality, or enable on fast):
+pipe_fast_aligned = diarizers.DiarizersPipeline.from_pretrained(
+    profile="fast", word_aligner="qwen3"
+)
 
 # Pass num_speakers=2 if known, or num_speakers=None to auto-detect (1..10 speakers)
 transcript = pipe("conversation.wav", num_speakers=None)
 
 # Export in multiple standard formats:
-print(transcript.to_diarized_text())                  # "<speaker:1> hello ... <speaker:2> hi ..."
-print(transcript.to_rttm(recording_id="session_01"))  # NIST RTTM format
-print(transcript.to_srt())                            # SubRip (.srt) subtitles with [Speaker k]
-print(transcript.to_vtt())                            # WebVTT (.vtt) subtitles
+print(transcript.to_diarized_text())                                  # "<speaker:1> hello ... <speaker:2> hi ..."
+print(transcript.to_rttm(recording_id="session_01"))                  # Overlap-aware Hybrid RTTM (default)
+print(transcript.to_rttm(recording_id="session_01", allow_overlap=False))  # Non-overlapping RTTM (7.27% NIST DER)
+print(transcript.to_srt())                                            # SubRip (.srt) subtitles with [Speaker k]
+print(transcript.to_vtt())                                            # WebVTT (.vtt) subtitles
 ```
 
 To run on a **CUDA GPU** with 16-bit `bfloat16` Hugging Face `transformers` weights *(requires `transformers>=5.0.0` for `gemma4` architecture support)*:
@@ -374,7 +413,7 @@ print("Refined (Raw-TPST):", create_diarized_text(hyp_text.split(), raw_tpst_spk
 Installing `diarizers` registers the `diarizers` console script with five subcommands (`run`/`infer`, `prepare-sft-data`/`prepare-data`, `train`, `export`, `evaluate`):
 
 ```bash
-# 1a. Best-quality default (Whisper-large-v3-turbo + ECAPA powerset_ward + Gemma-4-12B-v1):
+# 1a. Best-quality default (Whisper + Qwen3-ForcedAligner + FlaxSpeaker-XL-Diar + Gemma-4-12B-v1):
 diarizers run \
   --audio conversation.wav \
   --output-json output_transcript.json \
@@ -384,10 +423,13 @@ diarizers run \
 # 1b. Fast / 16 GiB CPU laptop profile (ECAPA powerset_ward + Gemma-4-E4B-v2, ~2x faster LLM):
 diarizers run --audio conversation.wav --profile fast --output-srt output_fast.srt
 
-# 1c. Max multi-speaker GPU profile (FlaxSpeaker-XL + Gemma-4-12B-v1):
+# 1c. Max SOTA GPU profile (Dual-Encoder Fusion + Qwen3-ForcedAligner + Gemma-4-12B-v1):
 diarizers run --audio meeting.wav --profile max --device cuda:0 --output-rttm meeting.rttm
 
-# 1d. Acoustic-only profile (<2 GiB RAM, no LLM):
+# 1d. Non-overlapping RTTM or disabling forced alignment explicitly:
+diarizers run --audio call.wav --no-overlap --word-aligner none --output-rttm call.rttm
+
+# 1e. Acoustic-only profile (<2 GiB RAM, no LLM):
 diarizers run --audio conversation.wav --profile acoustic-only --output-rttm acoustic.rttm
 
 # 2. Prepare SFT training prompts (hyp2ora + deg2ref + Locality-Preserving Oracle):
@@ -409,11 +451,19 @@ diarizers export \
   --base-model google/gemma-4-E4B \
   --output-gguf model-q4_k_m.gguf
 
-# 5. Evaluate micro WER, WDER, cpWER, and SpkCntMAE with 95% bootstrap CIs:
+# 5a. Evaluate micro WER, WDER, cpWER, and SpkCntMAE with 95% bootstrap CIs:
 diarizers evaluate \
   --input-json decoded_test_utterances.json \
   --bootstrap-samples 1000 \
   --output-json eval_metrics.json
+
+# 5b. Evaluate exact continuous-time DER & JER from RTTM files (Strict or NIST ±0.25s collar):
+diarizers evaluate \
+  --ref-rttm reference.rttm \
+  --hyp-rttm hypothesis.rttm \
+  --collar 0.25 \
+  --skip-overlap \
+  --output-json der_jer_metrics.json
 ```
 
 Standalone scripts are also provided in [`scripts/`](scripts/):
@@ -438,11 +488,16 @@ You can fine-tune your own DiarizationLM model on custom domain data in three st
 3. **Merge & Quantize to GGUF (`diarizers.export` / `scripts/export_model.py`)**:
    Merges LoRA adapters into 16-bit `bfloat16` Safetensors and optionally invokes `llama.cpp` to export a 4-bit `Q4_K_M` GGUF file for fast CPU inference.
 
-### 6. Evaluating WER, WDER, cpWER, and SpkCntMAE
+### 6. Evaluating `WER`, `WDER`, `cpWER`, `SpkCntMAE`, `DER`, and `JER`
 
 ```python
-from diarizers import compute_corpus_metrics, compute_utterance_metrics
+from diarizers import (
+    compute_corpus_metrics,
+    evaluate_der_jer,
+    evaluate_rttm_files,
+)
 
+# A. Word-level metrics (WER, WDER, cpWER, SpkCntMAE + paired bootstrap CIs)
 utterances = [
     {
         "utterance_id": "call_01",
@@ -459,10 +514,14 @@ metrics = compute_corpus_metrics(
     hyp_spk_field="hyp_spk_llm",
     bootstrap_samples=1000,
 )
-print(f"WER: {metrics['WER'] * 100:.2f}%")
-print(f"WDER: {metrics['WDER'] * 100:.2f}%")
-print(f"cpWER: {metrics['cpWER'] * 100:.2f}%")
-print(f"SpkCntMAE: {metrics['SpkCntMAE']:.3f}")
+print(f"WER: {metrics['WER'] * 100:.2f}% | WDER: {metrics['WDER'] * 100:.2f}%")
+print(f"cpWER: {metrics['cpWER'] * 100:.2f}% | SpkCntMAE: {metrics['SpkCntMAE']:.3f}")
+
+# B. Continuous-time DER & JER (exact pyannote.metrics / NIST md-eval parity)
+strict = evaluate_rttm_files("ref.rttm", "hyp.rttm", collar_each_side=0.0, skip_overlap=False)
+nist = evaluate_rttm_files("ref.rttm", "hyp.rttm", collar_each_side=0.25, skip_overlap=True)
+print(f"Strict DER: {strict['DER(%)']:.2f}% | Strict JER: {strict['JER(%)']:.2f}%")
+print(f"NIST   DER: {nist['DER(%)']:.2f}% | NIST   JER: {nist['JER(%)']:.2f}%")
 ```
 
 ### 7. Interactive CPU Demos (`hf_space/app.py` & `hf_space/index.html`)
@@ -501,18 +560,19 @@ All training and evaluation scripts use the standard DiarizationLM JSON format (
 ```text
 diarizers/
 ├── src/diarizers/
-│   ├── __init__.py          # Public API exports (v1.2.0)
-│   ├── types.py             # WordSegment, SpeakerTurn, DiarizedTranscript (RTTM/VTT/SRT/JSON)
-│   ├── configs.py           # PromptConfig and acoustic DiarizationPresets (incl. FlaxSpeaker & auto)
+│   ├── __init__.py          # Public API exports (v1.3.0)
+│   ├── types.py             # WordSegment, SpeakerTurn, DiarizedTranscript (Hybrid/Acoustic/Word RTTM, VTT, SRT, JSON)
+│   ├── configs.py           # PromptConfig, PipelineProfiles & acoustic DiarizationPresets
+│   ├── forced_alignment.py  # Qwen3ForcedAligner & AudioCppForcedAligner (Qwen3-ForcedAligner-0.6B + Levenshtein DP)
 │   ├── spectral.py          # SpectralClusterer, Ward auto-K, balanced centering & cosine EM
 │   ├── flaxspeaker_encoder.py # Pure-PyTorch FlaxSpeaker SimAM-ERes2Conformer + Hybrid-PFAS encoder
-│   ├── diarization.py       # PyanNetSegmentation, SpeechBrainECAPATDNN, powerset_ward & ECAPASpectralDiarizer
+│   ├── diarization.py       # PyanNetSegmentation, SpeechBrainECAPATDNN, powerset_ward & overlap-aware RTTM decoding
 │   ├── asr.py               # WhisperWordASR (default openai/whisper-large-v3-turbo), AudioCppASR (Qwen3-ASR GGUF), PrecomputedASR
-│   ├── alignment.py         # assign_speakers, Myers bit-parallel TPST, LG-TPST, ChunkedPromptBuilder
+│   ├── alignment.py         # assign_speakers_from_probs_with_map, fuse_frame_probs_with_llm, Myers TPST, LG-TPST
 │   ├── dataprep.py          # Dual-flavor (hyp2ora + deg2ref) + Locality-Preserving SFT builder
 │   ├── llm.py               # DiarizationLMRefiner (llama.cpp GGUF & HF Transformers)
 │   ├── pipeline.py          # End-to-end DiarizationPipeline & DiarizersPipeline orchestrators
-│   ├── evaluation.py        # Exact WER, WDER, cpWER, SpkCntMAE & paired bootstrap 95% CIs
+│   ├── evaluation.py        # Exact WER, WDER, cpWER, SpkCntMAE, continuous-time DER/JER & paired bootstrap 95% CIs
 │   ├── train.py             # LoRA / SFT training configuration & runner
 │   ├── export.py            # Safetensors merge & llama.cpp Q4_K_M GGUF export
 │   └── cli.py               # `diarizers` CLI entrypoint
@@ -520,7 +580,7 @@ diarizers/
 │   ├── prepare_data.py      # SFT dataset preparation script
 │   ├── train.py             # PEFT LoRA fine-tuning script for Gemma-4-E4B
 │   ├── export_model.py      # LoRA merge & GGUF quantization script
-│   ├── evaluate.py          # Benchmark evaluation CLI
+│   ├── evaluate.py          # WDER/cpWER & RTTM DER/JER benchmark evaluation CLI
 │   └── inference.py         # Standalone end-to-end inference CLI
 ├── hf_space/
 │   ├── app.py               # Interactive CPU Gradio end-to-end audio demo
@@ -529,7 +589,7 @@ diarizers/
 │   ├── README.md            # Hugging Face Space metadata & documentation
 │   └── requirements.txt     # CPU Space dependencies
 ├── docs/
-│   └── blog_post.md         # Technical deep-dive blog post on diarizers v1.2.0 & Gemma-4
+│   └── blog_post.md         # Technical deep-dive blog post on diarizers & Gemma-4
 └── tests/
     └── test_diarizers.py    # Comprehensive unit & regression test suite
 ```
@@ -539,9 +599,12 @@ diarizers/
 ## Pretrained Models on Hugging Face
 
 - **DiarizationLM (Gemma 4, Multilingual, Safetensors + `Q4_K_M` GGUF, Apache-2.0)**:
-  - **Default `best-quality` / `max` / `balanced` (`14.3 GiB` CPU RAM / GPU `bfloat16`, `3.79%–3.82%` WDER)**: [`diarizers-community/DiarizationLM-Gemma-4-12B-v1`](https://huggingface.co/diarizers-community/DiarizationLM-Gemma-4-12B-v1)
+  - **Default `best-quality` / `max` / `balanced` (`14.3 GiB` CPU RAM / GPU `bfloat16`, `3.47%–3.54%` WDER)**: [`diarizers-community/DiarizationLM-Gemma-4-12B-v1`](https://huggingface.co/diarizers-community/DiarizationLM-Gemma-4-12B-v1)
   - **Fast CPU `fast` profile (`7.6 GiB` CPU RAM, `2×` faster, `4.13%` WDER)**: [`diarizers-community/DiarizationLM-Gemma-4-E4B-v2`](https://huggingface.co/diarizers-community/DiarizationLM-Gemma-4-E4B-v2)
   - Legacy v1 (`en`-only): [`diarizers-community/DiarizationLM-Gemma-4-E4B-v1`](https://huggingface.co/diarizers-community/DiarizationLM-Gemma-4-E4B-v1)
+- **Word-Level Forced Aligner (Apache-2.0, Default in `best-quality`, `max` & `balanced`)**:
+  - **PyTorch / `qwen-asr`**: [`Qwen/Qwen3-ForcedAligner-0.6B`](https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B)
+  - **CPU GGUF (`audio.cpp`)**: [`audio-cpp/audio.cpp-gguf`](https://huggingface.co/audio-cpp/audio.cpp-gguf) (`qwen3-forced-aligner-0.6b-f16.gguf`)
 - **Speaker Encoders (Standalone PyTorch, Apache-2.0)**:
   - **Default `best-quality` & `max` diarization-adapted encoder (`64.4M`, segment-CMVN)**: [`wq2012/univ_full_eres2conformer_xl_diar_adapt`](https://huggingface.co/wq2012/univ_full_eres2conformer_xl_diar_adapt)
   - **Compact diarization encoder (`36.3M`, `1.57×` faster on CPU than XL)**: [`wq2012/univ_full_eres2conformer_v2_diar`](https://huggingface.co/wq2012/univ_full_eres2conformer_v2_diar)

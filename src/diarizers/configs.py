@@ -41,6 +41,7 @@ class PromptConfig:
 
 
 DEFAULT_ASR_MODEL = "openai/whisper-large-v3-turbo"
+DEFAULT_FORCED_ALIGNER_MODEL = "Qwen/Qwen3-ForcedAligner-0.6B"
 DEFAULT_SEGMENTATION_MODEL = "pyannote/segmentation-3.0"
 DEFAULT_ECAPA_MODEL = "speechbrain/spkrec-ecapa-voxceleb"
 DEFAULT_FLAXSPEAKER_LARGE_MODEL = "wq2012/univ_full_eres2conformer_large"
@@ -109,7 +110,7 @@ class DiarizationPreset:
 
 @dataclasses.dataclass
 class DiarizersConfig:
-  """Top-level configuration for the 4-stage Diarizers pipeline."""
+  """Top-level configuration for the end-to-end Diarizers pipeline."""
 
   asr: ASRConfig = dataclasses.field(default_factory=ASRConfig)
   diarization: DiarizationPreset = dataclasses.field(
@@ -117,6 +118,7 @@ class DiarizersConfig:
   )
   prompt: PromptConfig = dataclasses.field(default_factory=PromptConfig)
   llm_model_or_path: Optional[str] = DEFAULT_LLM_MODEL_12B
+  word_aligner: Optional[str] = DEFAULT_FORCED_ALIGNER_MODEL
 
 
 @dataclasses.dataclass(frozen=True)
@@ -128,6 +130,7 @@ class PipelineProfile:
   diarization: DiarizationPreset
   llm_model_or_path: Optional[str]
   use_locality_gate: bool = True
+  word_aligner: Optional[str] = None
   description: str = ""
 
 
@@ -340,9 +343,11 @@ BEST_QUALITY_PROFILE = PipelineProfile(
     diarization=FLAXSPEAKER_XL_DIAR_PRESET,
     llm_model_or_path=DEFAULT_LLM_MODEL_12B,
     use_locality_gate=True,
+    word_aligner=DEFAULT_FORCED_ALIGNER_MODEL,
     description=(
-        "Best single-encoder accuracy (3.82% micro / 5.16% macro WDER, "
-        "0.177 SpkCntMAE): FlaxSpeaker-XL-Diar-Adapt + Gemma-4-12B-v1."
+        "Best single-encoder accuracy (3.52% micro / 4.71% macro WDER, "
+        "22.82% Strict / 7.84% NIST DER): FlaxSpeaker-XL-Diar-Adapt + "
+        "Qwen3-ForcedAligner-0.6B + Gemma-4-12B-v1."
     ),
 )
 
@@ -352,9 +357,11 @@ MAX_PROFILE = PipelineProfile(
     diarization=FLAXSPEAKER_DIAR_ECAPA_FUSION_PRESET,
     llm_model_or_path=DEFAULT_LLM_MODEL_12B,
     use_locality_gate=True,
+    word_aligner=DEFAULT_FORCED_ALIGNER_MODEL,
     description=(
-        "Maximum SOTA dual-encoder accuracy (3.79% micro / 5.14% macro WDER, "
-        "7.92% AMI): FlaxSpeaker-XL-Diar-Adapt + ECAPA fusion + Gemma-4-12B-v1."
+        "Maximum SOTA dual-encoder accuracy (3.47% micro / 4.69% macro WDER, "
+        "22.85% Strict / 7.79% NIST DER): FlaxSpeaker-XL-Diar-Adapt + ECAPA "
+        "fusion + Qwen3-ForcedAligner-0.6B + Gemma-4-12B-v1."
     ),
 )
 
@@ -364,9 +371,11 @@ BALANCED_PROFILE = PipelineProfile(
     diarization=UNIVERSAL_AUTO_PRESET,
     llm_model_or_path=DEFAULT_LLM_MODEL_12B,
     use_locality_gate=True,
+    word_aligner=DEFAULT_FORCED_ALIGNER_MODEL,
     description=(
-        "15x faster CPU speaker encoder with 12B LLM (3.88% micro / 5.25% "
-        "macro WDER): ECAPA powerset_ward + DiarizationLM-Gemma-4-12B-v1."
+        "15x faster CPU speaker encoder + aligner + 12B LLM (3.54% micro / "
+        "4.77% macro WDER, 23.12% Strict DER): ECAPA powerset_ward + "
+        "Qwen3-ForcedAligner-0.6B + Gemma-4-12B-v1."
     ),
 )
 
@@ -376,6 +385,7 @@ FAST_PROFILE = PipelineProfile(
     diarization=UNIVERSAL_AUTO_PRESET,
     llm_model_or_path=DEFAULT_LLM_MODEL_V2,
     use_locality_gate=True,
+    word_aligner=None,
     description=(
         "2x faster LLM & ~50% lower RAM (~7.6 GiB GGUF, 4.13% micro WDER): "
         "ECAPA powerset_ward + DiarizationLM-Gemma-4-E4B-v2."
@@ -388,9 +398,11 @@ ACOUSTIC_ONLY_PROFILE = PipelineProfile(
     diarization=UNIVERSAL_AUTO_PRESET,
     llm_model_or_path=None,
     use_locality_gate=True,
+    word_aligner=None,
     description=(
         "Lightweight acoustic powerset_ward diarization without LLM "
-        "(5.65% micro / 6.96% macro WDER, <2 GiB RAM)."
+        "(5.65% micro / 6.96% macro WDER, 23.19% Strict / 8.03% NIST DER, "
+        "<2 GiB RAM)."
     ),
 )
 

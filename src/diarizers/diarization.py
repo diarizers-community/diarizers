@@ -804,9 +804,89 @@ def stitch_powerset_probs(
 
   global_p = probs_num / np.maximum(probs_den[:, None], 1e-6)
   if prob_smooth_sec > 0.0:
-    sig = max(0.5, float(prob_smooth_sec) / frame_dt)
-    global_p = gaussian_filter(global_p, sigma=(sig, 0.0))
+    global_p = smooth_frame_probs(global_p, frame_dt, prob_smooth_sec)
   return global_p.astype(np.float32), frame_dt
+
+
+def smooth_frame_probs(
+    frame_probs: np.ndarray,
+    frame_dt: float,
+    smooth_sec: float = 0.25,
+) -> np.ndarray:
+  """Applies temporal Gaussian smoothing along the time axis of `(T, K)`."""
+  probs = np.asarray(frame_probs, dtype=np.float32)
+  if probs.ndim != 2 or probs.shape[0] == 0 or smooth_sec <= 0.0:
+    return probs
+  sig = max(0.5, float(smooth_sec) / max(1e-6, float(frame_dt)))
+  return gaussian_filter(probs, sigma=(sig, 0.0)).astype(np.float32)
+
+
+def probs_to_rttm_turns(
+    frame_probs: np.ndarray,
+    frame_dt: float,
+    duration_sec: float,
+    primary_threshold: float = 0.40,
+    overlap_threshold: float = 0.55,
+    min_duration_on: float = 0.10,
+    min_duration_off: float = 0.10,
+    allow_overlap: bool = True,
+    speaker_labels: Optional[Dict[int, str]] = None,
+) -> List[types.SpeakerTurn]:
+  """Two-threshold overlap-aware RTTM decoder from `(T, K)` frame probs.
+
+  A frame's top-1 speaker is active if `max_k p[t, k] >= primary_threshold`.
+  When `allow_overlap=True`, any additional speaker `k` is simultaneously
+  active if `p[t, k] >= overlap_threshold`. Morphological gap closing
+  (`min_duration_off`) and short-blip removal (`min_duration_on`) are applied
+  independently per speaker track.
+  """
+  probs = np.asarray(frame_probs, dtype=np.float32)
+  if probs.ndim != 2 or probs.shape[0] == 0 or probs.shape[1] == 0:
+    return []
+  dt = max(1e-6, float(frame_dt))
+  dur_lim = float(duration_sec) if duration_sec > 0.0 else probs.shape[0] * dt
+  n_frames = min(probs.shape[0], max(1, int(math.ceil(dur_lim / dt))))
+  p = probs[:n_frames]
+  n_k = p.shape[1]
+
+  top_k = np.argmax(p, axis=1)
+  top_v = p[np.arange(n_frames), top_k]
+  ov_th = float(overlap_threshold) if allow_overlap else 1.01
+  active_mat = p >= ov_th
+  prim_act = top_v >= float(primary_threshold)
+  active_mat[np.arange(n_frames)[prim_act], top_k[prim_act]] = True
+
+  turns: List[types.SpeakerTurn] = []
+  for k in range(n_k):
+    act = active_mat[:, k]
+    diff = np.diff(np.concatenate(([0], act.view(np.int8), [0])))
+    starts = np.where(diff == 1)[0]
+    ends = np.where(diff == -1)[0]
+    if len(starts) == 0:
+      continue
+    runs = [
+        (float(s) * dt, min(dur_lim, float(e) * dt))
+        for s, e in zip(starts, ends)
+    ]
+    if min_duration_off > 0.0:
+      closed = [runs[0]]
+      for s, e in runs[1:]:
+        if s - closed[-1][1] <= min_duration_off:
+          closed[-1] = (closed[-1][0], e)
+        else:
+          closed.append((s, e))
+      runs = closed
+    spk_lbl = (
+        str(speaker_labels[k])
+        if speaker_labels is not None and k in speaker_labels
+        else str(k + 1)
+    )
+    for s, e in runs:
+      if e - s >= min_duration_on and e > s:
+        turns.append(types.SpeakerTurn(start=s, end=e, speaker=spk_lbl))
+
+  turns.sort(key=lambda t: (t.start, t.end, t.speaker))
+  return turns
 
 
 def probs_to_speaker_turns(
@@ -940,7 +1020,9 @@ class ECAPASpectralDiarizer:
         eigen_threshold=preset.eigen_threshold,
     )
     self.last_frame_probs: Optional[np.ndarray] = None
+    self.last_raw_frame_probs: Optional[np.ndarray] = None
     self.last_frame_dt: float = 10.0 / 295.0
+    self.last_duration_sec: float = 0.0
 
   @property
   def segmentation_model(self) -> Optional[Any]:
@@ -1458,7 +1540,7 @@ class ECAPASpectralDiarizer:
         sel_c, labels, weights=sel_dur
     )
     dur_sec = float(len(waveform)) / float(sample_rate)
-    global_p, frame_dt = stitch_powerset_probs(
+    global_p_raw, frame_dt = stitch_powerset_probs(
         chunk_starts=chunk_starts,
         ml_soft=ml_soft_ds,
         cs_meta=cs_meta,
@@ -1470,10 +1552,14 @@ class ECAPASpectralDiarizer:
         ),
         use_temporal_stitch=True,
         stitch_weight=float(getattr(self.preset, "stitch_weight", 0.50)),
-        prob_smooth_sec=float(getattr(self.preset, "prob_smooth_sec", 0.25)),
+        prob_smooth_sec=0.0,
     )
+    smooth_s = float(getattr(self.preset, "prob_smooth_sec", 0.25))
+    global_p = smooth_frame_probs(global_p_raw, frame_dt, smooth_s)
+    self.last_raw_frame_probs = global_p_raw
     self.last_frame_probs = global_p
     self.last_frame_dt = frame_dt
+    self.last_duration_sec = dur_sec
     return probs_to_speaker_turns(global_p, frame_dt, dur_sec)
 
   def extract_window_embeddings(
@@ -1555,7 +1641,9 @@ class ECAPASpectralDiarizer:
   ) -> List[types.SpeakerTurn]:
     """Runs speaker diarization and returns contiguous SpeakerTurns."""
     self.last_frame_probs = None
+    self.last_raw_frame_probs = None
     wav = load_audio_16k(audio_input, target_sr=16000)
+    self.last_duration_sec = float(len(wav)) / 16000.0
     if wav.size == 0:
       return []
 

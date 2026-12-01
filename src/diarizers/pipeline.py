@@ -10,14 +10,26 @@ from diarizers import alignment
 from diarizers import asr as asr_lib
 from diarizers import configs
 from diarizers import diarization as diar_lib
+from diarizers import forced_alignment
 from diarizers import llm as llm_lib
 from diarizers import types
 
 _UNSET: Any = object()
 
 
+def _is_valid_probs(arr: Any) -> bool:
+  """Returns True when ``arr`` is a non-empty 2D frame-probability array."""
+  return (
+      arr is not None
+      and isinstance(arr, np.ndarray)
+      and arr.ndim == 2
+      and arr.shape[0] > 0
+      and arr.shape[1] >= 1
+  )
+
+
 class DiarizersPipeline:
-  """End-to-end 4-stage pipeline for speech recognition and diarization."""
+  """End-to-end ASR, Forced Alignment, Diarization, and DiarizationLM."""
 
   def __init__(
       self,
@@ -28,8 +40,10 @@ class DiarizersPipeline:
       asr: Optional[Callable[..., List[types.WordSegment]]] = None,
       diarizer: Optional[Callable[..., List[types.SpeakerTurn]]] = None,
       use_locality_gate: Optional[bool] = None,
+      word_aligner: Optional[Callable[..., List[types.WordSegment]]] = None,
   ):
     self.asr_backend = asr_backend or asr or asr_lib.WhisperWordASR()
+    self.word_aligner = word_aligner
     self.diarizer_backend = (
         diarizer_backend or diarizer or diar_lib.ECAPASpectralDiarizer()
     )
@@ -68,6 +82,11 @@ class DiarizersPipeline:
       device: str = "cpu",
       use_locality_gate: Any = _UNSET,
       profile: str = "best-quality",
+      word_aligner: Any = _UNSET,
+      word_aligner_backend: str = "auto",
+      word_aligner_gguf_path: Optional[str] = None,
+      audiocpp_cli_path: Optional[str] = None,
+      language: str = "en",
   ) -> "DiarizersPipeline":
     """Constructs a complete DiarizersPipeline from open-source checkpoints."""
     prof = configs.resolve_pipeline_profile(profile)
@@ -92,8 +111,40 @@ class DiarizersPipeline:
         else bool(use_locality_gate)
     )
 
+    aligner_engine: Optional[Callable[..., List[types.WordSegment]]] = None
+    aligner_spec: Optional[str] = None
+    aligner_strict = False
+    if word_aligner is _UNSET:
+      aligner_spec = prof.word_aligner
+      aligner_strict = False
+    elif word_aligner is None:
+      aligner_spec = None
+    elif callable(word_aligner):
+      aligner_engine = word_aligner
+    else:
+      raw_al = str(word_aligner).strip()
+      if raw_al.lower() in ("", "none", "off", "false"):
+        aligner_spec = None
+      elif raw_al.lower() in ("qwen3", "default", "true", "on", "auto"):
+        aligner_spec = configs.DEFAULT_FORCED_ALIGNER_MODEL
+        aligner_strict = True
+      else:
+        aligner_spec = raw_al
+        aligner_strict = True
+
+    if aligner_engine is None and aligner_spec is not None:
+      aligner_engine = forced_alignment.Qwen3ForcedAligner(
+          model_name_or_path=aligner_spec,
+          backend=word_aligner_backend,
+          device=device,
+          language=language,
+          gguf_path=word_aligner_gguf_path,
+          audiocpp_cli_path=audiocpp_cli_path,
+          strict=aligner_strict,
+      )
+
     asr_engine = asr_lib.WhisperWordASR(
-        model_name_or_path=resolved_asr, device=device
+        model_name_or_path=resolved_asr, device=device, language=language
     )
     diar_engine = diar_lib.ECAPASpectralDiarizer(
         preset=resolved_preset,
@@ -117,6 +168,7 @@ class DiarizersPipeline:
         diarizer_backend=diar_engine,
         llm_refiner=refiner,
         prompt_config=p_cfg,
+        word_aligner=aligner_engine,
     )
 
   @classmethod
@@ -136,12 +188,20 @@ class DiarizersPipeline:
       precomputed_words: Optional[Sequence[types.WordSegment]] = None,
       precomputed_turns: Optional[Sequence[types.SpeakerTurn]] = None,
   ) -> types.DiarizedTranscript:
-    """Executes ASR, Diarization, Word Alignment, and DiarizationLM."""
+    """Executes ASR, Forced Alignment, Diarization, Alignment, and LLM."""
     # Stage 1: Word-timestamped ASR
     if precomputed_words is not None:
       words = list(precomputed_words)
     else:
       words = self.asr_backend(audio_input)
+
+    # Stage 1.5: Offline Word-Level Forced Alignment (optional, profile-driven)
+    used_forced_aligner = False
+    if self.word_aligner is not None and words:
+      words = self.word_aligner(audio_input, words)
+      used_forced_aligner = bool(
+          getattr(self.word_aligner, "last_alignment_applied", True)
+      )
 
     # Stage 2: Acoustic Speaker Diarization
     if precomputed_turns is not None:
@@ -150,27 +210,54 @@ class DiarizersPipeline:
       turns = self.diarizer_backend(audio_input, num_speakers=num_speakers)
 
     # Stage 3: Word-Speaker Alignment
-    frame_probs = (
+    # Use unsmoothed raw probabilities when exact forced-aligned word
+    # timestamps are available; otherwise use temporally smoothed probs.
+    raw_probs = (
+        getattr(self.diarizer_backend, "last_raw_frame_probs", None)
+        if precomputed_turns is None
+        else None
+    )
+    smoothed_probs = (
         getattr(self.diarizer_backend, "last_frame_probs", None)
         if precomputed_turns is None
         else None
     )
-    frame_dt = getattr(self.diarizer_backend, "last_frame_dt", 10.0 / 295.0)
-    if (
-        frame_probs is not None
-        and isinstance(frame_probs, np.ndarray)
-        and frame_probs.ndim == 2
-        and frame_probs.shape[0] > 0
-        and frame_probs.shape[1] >= 1
-    ):
-      acoustic_spks = alignment.assign_speakers_from_probs(
-          words, frame_probs, frame_dt=float(frame_dt),
+    frame_dt = float(
+        getattr(self.diarizer_backend, "last_frame_dt", 10.0 / 295.0)
+    )
+    dur_sec = (
+        getattr(self.diarizer_backend, "last_duration_sec", None)
+        if precomputed_turns is None
+        else None
+    )
+
+    if used_forced_aligner and _is_valid_probs(raw_probs):
+      stage3_probs = raw_probs
+    elif _is_valid_probs(smoothed_probs):
+      stage3_probs = smoothed_probs
+    elif _is_valid_probs(raw_probs):
+      stage3_probs = raw_probs
+    else:
+      stage3_probs = None
+
+    spk_to_col: Optional[dict] = None
+    if stage3_probs is not None:
+      acoustic_spks, spk_to_col = alignment.assign_speakers_from_probs_with_map(
+          words,
+          stage3_probs,
+          frame_dt=frame_dt,
           normalize_speaker_ids=True,
       )
     else:
       acoustic_spks = alignment.assign_speakers(
           words, turns, normalize_speaker_ids=True
       )
+    rttm_probs = (
+        raw_probs
+        if _is_valid_probs(raw_probs)
+        else (smoothed_probs if _is_valid_probs(smoothed_probs) else None)
+    )
+
     word_strs = [w.word for w in words]
     hyp_text = " ".join(word_strs)
     hyp_spk = " ".join(acoustic_spks)
@@ -226,6 +313,13 @@ class DiarizersPipeline:
         hyp_spk_llm=lg_tpst,
         diarized_before_llm=before_llm_str,
         diarized_after_llm=after_llm_str,
+        duration_sec=float(dur_sec) if dur_sec is not None else None,
+        frame_probs=rttm_probs,
+        frame_dt=frame_dt,
+        speaker_to_col=spk_to_col,
+        word_timestamps_source=(
+            "qwen3_forced_aligner" if used_forced_aligner else "asr"
+        ),
     )
 
 

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Diarizers v1.2.0 — End-to-End Audio ASR + Speaker Diarization + DiarizationLM Demo</title>
+  <title>Diarizers v1.3.0 — End-to-End Audio ASR, Forced Alignment, Diarization &amp; DiarizationLM Demo</title>
   <style>
     :root {
       --bg: #f8fafc;
@@ -252,12 +252,14 @@
 <body>
   <div class="container">
     <div class="header">
-      <h1>🎙️ Diarizers v1.2.0 — End-to-End Audio ASR, Speaker Diarization &amp; DiarizationLM</h1>
+      <h1>🎙️ Diarizers v1.3.0 — End-to-End Audio ASR, Forced Alignment, Speaker Diarization &amp; DiarizationLM</h1>
       <p>
         End-to-end open-source (Apache-2.0 / MIT) pipeline combining <b>Stage 1: Whisper ASR</b> (<code>WhisperWordASR</code>),
+        <b>Stage 1.5: Offline Word-Level Forced Alignment</b> (<code>Qwen/Qwen3-ForcedAligner-0.6B</code>, default in <code>best-quality</code>/<code>max</code>/<code>balanced</code>),
         <b>Stage 2: Powerset-Masked Speaker Segmentation + Diarization-Trained FlaxSpeaker / ECAPA Embeddings + Auto-K Clustering</b> (<code>pyannote/segmentation-3.0</code> + <code>wq2012/univ_full_eres2conformer_xl_diar_adapt</code> / <code>speechbrain/spkrec-ecapa-voxceleb</code> + <code>powerset_ward</code>),
-        <b>Stage 3: Soft Posterior Word Alignment</b>, and
-        <b>Stage 4: Multilingual DiarizationLM Post-Processing</b> (<code>DiarizationLM-Gemma-4-12B-v1</code> in <code>best-quality</code>/<code>max</code>/<code>balanced</code> or <code>DiarizationLM-Gemma-4-E4B-v2</code> in <code>fast</code> + <code>LG-TPST</code>).
+        <b>Stage 3: Soft Posterior Word Alignment</b>,
+        <b>Stage 4: Multilingual DiarizationLM Post-Processing</b> (<code>DiarizationLM-Gemma-4-12B-v1</code> or <code>E4B-v2</code> + <code>LG-TPST</code>), and
+        <b>Overlap-Aware Hybrid RTTM</b> (<code>22.85%</code> Strict DER / <code>7.79%</code> NIST DER; exact continuous-time <code>DER</code>/<code>JER</code> evaluation).
       </p>
       <div class="badges">
         <a class="badge-link" href="https://github.com/diarizers-community/diarizers" target="_blank">💻 GitHub (diarizers-community/diarizers)</a>
@@ -285,11 +287,11 @@
           <label for="profileSelect">2. Pipeline Quality / Speed Profile (<code>--profile</code>)</label>
           <div class="hint">Switch instantly on built-in examples to compare best-quality (FlaxSpeaker-XL-Diar + 12B), max (Dual-Encoder Fusion + 12B), balanced (ECAPA + 12B), fast (E4B-v2), and acoustic-only.</div>
           <select id="profileSelect">
-            <option value="best-quality">best-quality — FlaxSpeaker-XL-Diar-Adapt + Gemma-4-12B-v1 (3.82% WDER, Default)</option>
-            <option value="max">max — FlaxSpeaker-XL-Diar-Adapt + ECAPA Fusion + Gemma-4-12B-v1 (3.79% WDER, 7.92% AMI)</option>
-            <option value="balanced">balanced — ECAPA + Gemma-4-12B-v1 (3.88% WDER, 15x faster encoder)</option>
+            <option value="best-quality">best-quality — FlaxSpeaker-XL-Diar + Qwen3-Align + Gemma-4-12B-v1 (3.52% WDER, 22.82% Strict DER, Default)</option>
+            <option value="max">max — FlaxSpeaker-XL-Diar + ECAPA + Qwen3-Align + Gemma-4-12B-v1 (3.47% WDER, 22.85% Strict DER)</option>
+            <option value="balanced">balanced — ECAPA + Qwen3-Align + Gemma-4-12B-v1 (3.54% WDER, 23.12% Strict DER)</option>
             <option value="fast">fast — ECAPA + Gemma-4-E4B-v2 (4.13% WDER, 2x faster LLM, ~7.6 GiB RAM)</option>
-            <option value="acoustic-only">acoustic-only — ECAPA powerset_ward (5.65% WDER, &lt;2 GiB RAM, no LLM)</option>
+            <option value="acoustic-only">acoustic-only — ECAPA powerset_ward (5.65% WDER, 23.19% Strict DER, &lt;2 GiB RAM)</option>
           </select>
         </div>
 

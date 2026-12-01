@@ -196,26 +196,26 @@ def assign_speakers(
   return assigned_speakers
 
 
-def assign_speakers_from_probs(
+def assign_speakers_from_probs_with_map(
     asr_words: Sequence[Union[types.WordSegment, Dict[str, Any]]],
     frame_probs: np.ndarray,
     frame_dt: float,
     normalize_speaker_ids: bool = True,
     min_active_prob: float = 0.05,
-) -> List[str]:
-  """Assigns each ASR word by integrating continuous soft frame probs."""
+) -> Tuple[List[str], Dict[str, int]]:
+  """Assigns ASR words via soft frame probs and returns label->column map."""
   if not asr_words:
-    return []
+    return [], {}
   probs = np.asarray(frame_probs, dtype=np.float32)
   if probs.ndim != 2 or probs.shape[0] == 0 or probs.shape[1] == 0:
-    return ["1"] * len(asr_words)
+    return ["1"] * len(asr_words), {"1": 0}
   if probs.shape[1] == 1:
-    return ["1"] * len(asr_words)
+    return ["1"] * len(asr_words), {"1": 0}
 
   total_frames = probs.shape[0]
   active_idx = np.where(probs.max(axis=1) > min_active_prob)[0]
-  assigned: List[str] = []
-  last_spk = "1"
+  raw_cols: List[int] = []
+  last_col = 0
   for w in asr_words:
     ws, we = _extract_word_bounds(w)
     if we < ws:
@@ -224,8 +224,8 @@ def assign_speakers_from_probs(
     f1 = max(f0 + 1, min(total_frames, int(math.ceil(we / frame_dt))))
     mass = probs[f0:f1].sum(axis=0)
     if float(mass.max()) > min_active_prob:
-      last_spk = str(int(np.argmax(mass)) + 1)
-      assigned.append(last_spk)
+      last_col = int(np.argmax(mass))
+      raw_cols.append(last_col)
     elif active_idx.size > 0:
       mid_f = 0.5 * (ws + we) / frame_dt
       pos = int(np.searchsorted(active_idx, mid_f))
@@ -235,14 +235,137 @@ def assign_speakers_from_probs(
       if pos < len(active_idx):
         cands.append(int(active_idx[pos]))
       best_f = min(cands, key=lambda ff: abs(ff - mid_f))
-      last_spk = str(int(np.argmax(probs[best_f])) + 1)
-      assigned.append(last_spk)
+      last_col = int(np.argmax(probs[best_f]))
+      raw_cols.append(last_col)
     else:
-      assigned.append(last_spk)
+      raw_cols.append(last_col)
 
-  if normalize_speaker_ids:
-    return speakers_transform(assigned)
-  return assigned
+  raw_strs = [str(c + 1) for c in raw_cols]
+  if not normalize_speaker_ids:
+    col_map = {str(k + 1): k for k in range(probs.shape[1])}
+    return raw_strs, col_map
+
+  norm_strs = speakers_transform(raw_strs)
+  spk_to_col: Dict[str, int] = {}
+  for norm_lbl, col_idx in zip(norm_strs, raw_cols):
+    if norm_lbl not in spk_to_col:
+      spk_to_col[norm_lbl] = col_idx
+  return norm_strs, spk_to_col
+
+
+def assign_speakers_from_probs(
+    asr_words: Sequence[Union[types.WordSegment, Dict[str, Any]]],
+    frame_probs: np.ndarray,
+    frame_dt: float,
+    normalize_speaker_ids: bool = True,
+    min_active_prob: float = 0.05,
+) -> List[str]:
+  """Assigns each ASR word by integrating continuous soft frame probs."""
+  spks, _ = assign_speakers_from_probs_with_map(
+      asr_words,
+      frame_probs,
+      frame_dt=frame_dt,
+      normalize_speaker_ids=normalize_speaker_ids,
+      min_active_prob=min_active_prob,
+  )
+  return spks
+
+
+def fuse_frame_probs_with_llm(
+    frame_probs: np.ndarray,
+    frame_dt: float,
+    words: Sequence[
+        Union[types.WordSegment, types.DiarizedWord, Dict[str, Any]]
+    ],
+    acoustic_spks: Sequence[str],
+    llm_spks: Sequence[str],
+    speaker_to_col: Dict[str, int],
+    merge_swap_gap: float = 0.35,
+    pad_sec: float = 0.0,
+    blend_alpha: float = 1.0,
+    active_thresh: float = 0.25,
+    max_margin: float = 0.50,
+) -> np.ndarray:
+  """Injects margin-gated Stage 4 LLM edits into Stage 2 `(T, K)` probs.
+
+  Groups contiguous words where DiarizationLM changed `old_spk -> new_spk`
+  (merging gaps `<= merge_swap_gap`) and transfers probability mass on active
+  frames where the acoustic confidence margin `p_old - p_new <= max_margin`.
+  High-confidence acoustic frames and overlapping speech remain preserved.
+  """
+  p = np.array(frame_probs, dtype=np.float32, copy=True)
+  if p.ndim != 2 or p.shape[0] == 0 or p.shape[1] <= 1:
+    return p
+  t_len, n_k = p.shape
+  n_w = len(words)
+  if n_w == 0 or len(acoustic_spks) != n_w or len(llm_spks) != n_w:
+    return p
+
+  spans: List[Tuple[float, float, int, int]] = []
+  cur_s = 0.0
+  cur_e = 0.0
+  cur_old = -1
+  cur_new = -1
+  has_cur = False
+
+  for w, a_s, l_s in zip(words, acoustic_spks, llm_spks):
+    a_k = str(a_s)
+    l_k = str(l_s)
+    if (
+        a_k == l_k
+        or a_k not in speaker_to_col
+        or l_k not in speaker_to_col
+    ):
+      if has_cur:
+        spans.append((cur_s, cur_e, cur_old, cur_new))
+        has_cur = False
+      continue
+    c_old = int(speaker_to_col[a_k])
+    c_new = int(speaker_to_col[l_k])
+    if c_old >= n_k or c_new >= n_k or c_old == c_new or c_old < 0 or c_new < 0:
+      if has_cur:
+        spans.append((cur_s, cur_e, cur_old, cur_new))
+        has_cur = False
+      continue
+    if isinstance(w, (types.WordSegment, types.DiarizedWord)):
+      ws, we = float(w.start), float(w.end)
+    else:
+      ws, we = _extract_word_bounds(w)
+    if (
+        has_cur
+        and cur_old == c_old
+        and cur_new == c_new
+        and (ws - cur_e) <= merge_swap_gap
+    ):
+      cur_e = max(cur_e, we)
+    else:
+      if has_cur:
+        spans.append((cur_s, cur_e, cur_old, cur_new))
+      cur_s, cur_e, cur_old, cur_new = ws, we, c_old, c_new
+      has_cur = True
+  if has_cur:
+    spans.append((cur_s, cur_e, cur_old, cur_new))
+
+  dt = max(1e-6, float(frame_dt))
+  for ws, we, c_old, c_new in spans:
+    f0 = max(0, int(math.floor(max(0.0, ws - pad_sec) / dt)))
+    f1 = min(t_len, max(f0 + 1, int(math.ceil((we + pad_sec) / dt))))
+    seg = p[f0:f1]
+    margin = seg[:, c_old] - seg[:, c_new]
+    act = (seg[:, c_old] >= active_thresh) & (margin <= max_margin)
+    if not np.any(act):
+      continue
+    old_v = seg[act, c_old].copy()
+    new_v = seg[act, c_new].copy()
+    target_new = np.maximum(new_v, old_v)
+    target_old = np.minimum(new_v, old_v)
+    if blend_alpha >= 0.999:
+      seg[act, c_new] = target_new
+      seg[act, c_old] = target_old
+    else:
+      seg[act, c_new] = (1.0 - blend_alpha) * new_v + blend_alpha * target_new
+      seg[act, c_old] = (1.0 - blend_alpha) * old_v + blend_alpha * target_old
+  return p
 
 
 def create_diarized_text(
