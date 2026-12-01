@@ -16,7 +16,7 @@ models:
   - openai/whisper-large-v3-turbo
   - pyannote/segmentation-3.0
   - speechbrain/spkrec-ecapa-voxceleb
-short_description: End-to-End Open-Source ASR, Forced Alignment, Diarization & DiarizationLM Demo
+short_description: ASR, Forced Alignment, Diarization & DiarizationLM Demo
 ---
 
 # 🎙️ Diarizers (`v1.3.0`) — End-to-End Open-Source ASR, Forced Alignment, Speaker Diarization & DiarizationLM Demo
