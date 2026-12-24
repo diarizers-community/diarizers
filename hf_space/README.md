@@ -1,5 +1,5 @@
 ---
-title: Diarizers v1.3.0 — Open-Source ASR, Forced Alignment & DiarizationLM
+title: Diarizers v1.4.0 — Open-Source ASR, Forced Alignment & DiarizationLM
 emoji: 🎙️
 colorFrom: indigo
 colorTo: blue
@@ -19,9 +19,9 @@ models:
 short_description: ASR, Forced Alignment, Diarization & DiarizationLM Demo
 ---
 
-# 🎙️ Diarizers (`v1.3.0`) — End-to-End Open-Source ASR, Forced Alignment, Speaker Diarization & DiarizationLM Demo
+# 🎙️ Diarizers (`v1.4.0`) — End-to-End Open-Source ASR, Forced Alignment, Speaker Diarization & DiarizationLM Demo
 
-Interactive audio demo for the [`diarizers`](https://github.com/diarizers-community/diarizers) (`pip install -U diarizers`) `v1.3.0` end-to-end audio pipeline, featuring offline **`Qwen3-ForcedAligner-0.6B`**, **Overlap-Aware Hybrid RTTM (`-7.52 pp` Strict DER)**, exact continuous-time **DER / JER** evaluation, and five configurable **Quality vs. Speed Profiles**:
+Interactive audio demo for the [`diarizers`](https://github.com/diarizers-community/diarizers) (`pip install -U "diarizers[all]"`) `v1.4.0` end-to-end multilingual audio pipeline, featuring **dual-track cased/punctuated transcripts**, universal `.mp3`/`.m4a`/`.mp4`/`.webm` decoding, **`FasterWhisperWordASR`**, automatic language propagation into **`Qwen3-ForcedAligner-0.6B`**, **drop-in `refine_whisperx` / `refine_pyannote` adapters**, **Overlap-Aware Hybrid RTTM (`-7.52 pp` Strict DER)**, exact continuous-time **DER / JER** evaluation, and five configurable **Quality vs. Speed Profiles**:
 
 - **`max`**: `openai/whisper-large-v3-turbo` + [`Qwen/Qwen3-ForcedAligner-0.6B`](https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B) + [`FlaxSpeaker`](https://github.com/wq2012/FlaxSpeaker) [`univ_full_eres2conformer_xl_diar_adapt`](https://huggingface.co/wq2012/univ_full_eres2conformer_xl_diar_adapt) + `ECAPA-TDNN` dual-encoder fusion (`powerset_ward`) + [`DiarizationLM-Gemma-4-12B-v1`](https://huggingface.co/diarizers-community/DiarizationLM-Gemma-4-12B-v1) (**`3.47%` micro / `4.69%` macro WDER**, **`22.85%` Strict / `7.79%` NIST DER**, `7.01%` AMI, `0.174` `SpkCntMAE` across 211 held-out benchmark recordings)
 - **`best-quality`** *(Default)*: `openai/whisper-large-v3-turbo` + [`Qwen/Qwen3-ForcedAligner-0.6B`](https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B) + [`wq2012/univ_full_eres2conformer_xl_diar_adapt`](https://huggingface.co/wq2012/univ_full_eres2conformer_xl_diar_adapt) (`powerset_ward`, segment-CMVN) + [`DiarizationLM-Gemma-4-12B-v1`](https://huggingface.co/diarizers-community/DiarizationLM-Gemma-4-12B-v1) (**`3.52%` micro / `4.71%` macro WDER**, **`22.82%` Strict / `7.84%` NIST DER**, `0.177` `SpkCntMAE`)

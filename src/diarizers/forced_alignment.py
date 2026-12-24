@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import tempfile
 from typing import Any, Dict, List, Optional, Tuple, Union
+import unicodedata
 import warnings
 import wave
 
@@ -60,12 +61,15 @@ def normalize_aligner_language(
 ) -> str:
   """Normalizes language code for either ``audiocpp`` or ``transformers``."""
   raw = (language or "en").strip()
-  if not raw:
+  if not raw or raw.lower() == "auto":
     raw = "en"
   low = raw.lower()
+  base_low = low.split("-")[0].split("_")[0]
   if backend == "transformers":
     if low in _ISO_TO_QWEN_LANG:
       return _ISO_TO_QWEN_LANG[low]
+    if base_low in _ISO_TO_QWEN_LANG:
+      return _ISO_TO_QWEN_LANG[base_low]
     if low in _QWEN_TO_ISO_LANG:
       return _ISO_TO_QWEN_LANG[_QWEN_TO_ISO_LANG[low]]
     return raw.capitalize()
@@ -73,7 +77,9 @@ def normalize_aligner_language(
     return _QWEN_TO_ISO_LANG[low]
   if low in _ISO_TO_QWEN_LANG:
     return low
-  return low.split("-")[0].split("_")[0]
+  if base_low in _ISO_TO_QWEN_LANG:
+    return base_low
+  return base_low
 
 
 def _norm_tok(tok: str) -> str:
@@ -102,9 +108,11 @@ def plan_alignment_chunks(
 ) -> List[Dict[str, Any]]:
   """Splits words into ~30s chunks along the largest inter-word pauses."""
   n = len(words)
-  if n == 0:
+  dur = float(duration_sec)
+  if n == 0 or dur <= 0.0:
     return []
 
+  min_span = min(dur, 0.5)
   chunks: List[Dict[str, Any]] = []
   i = 0
   while i < n:
@@ -137,11 +145,14 @@ def plan_alignment_chunks(
       end_idx = max(i + 1, j)
 
     c_start = float(words[i].start)
-    c_end = float(words[end_idx - 1].end)
-    a_start = max(0.0, c_start - pad_sec)
-    a_end = min(float(duration_sec), max(c_end + pad_sec, a_start + 0.5))
+    c_end = max(c_start, float(words[end_idx - 1].end))
+    a_start = max(0.0, min(c_start - pad_sec, max(0.0, dur - min_span)))
+    a_end = min(dur, max(c_end + pad_sec, a_start + min_span))
     if a_end - a_start > 58.0:
-      a_end = min(float(duration_sec), a_start + 58.0)
+      a_end = min(dur, a_start + 58.0)
+    if a_end <= a_start:
+      a_start = max(0.0, dur - min_span)
+      a_end = dur
 
     chunks.append({
         "word_start_idx": i,
@@ -153,6 +164,37 @@ def plan_alignment_chunks(
   return chunks
 
 
+def _slice_chunk_bounds(
+    wav_len: int,
+    audio_start_sec: float,
+    audio_end_sec: float,
+    sample_rate: int = _ALIGNER_SR,
+    min_samples: int = 1600,
+) -> Tuple[int, int, float, float]:
+  """Computes safe non-empty sample bounds and aligned audio seconds."""
+  if wav_len <= 0:
+    return 0, 0, 0.0, 0.0
+  eff_min = min(wav_len, max(1, int(min_samples)))
+  req_s = int(round(float(audio_start_sec) * sample_rate))
+  req_e = int(round(float(audio_end_sec) * sample_rate))
+  s_idx = max(0, min(wav_len - eff_min, req_s))
+  e_idx = max(s_idx + eff_min, min(wav_len, req_e))
+  if e_idx > wav_len:
+    e_idx = wav_len
+    s_idx = max(0, e_idx - eff_min)
+  eff_start = (
+      float(audio_start_sec)
+      if s_idx == req_s and 0 <= req_s < e_idx
+      else float(s_idx) / float(sample_rate)
+  )
+  eff_end = (
+      float(audio_end_sec)
+      if e_idx == req_e and s_idx < req_e <= wav_len
+      else float(e_idx) / float(sample_rate)
+  )
+  return s_idx, e_idx, eff_start, max(eff_start, eff_end)
+
+
 def _extract_aligned_item(
     item: Any,
     audio_start_sec: float,
@@ -161,7 +203,11 @@ def _extract_aligned_item(
 ) -> Optional[Tuple[float, float, str]]:
   """Parses a single aligner output token (dict or object) into global secs."""
   if isinstance(item, dict):
-    raw_word = item.get("word", item.get("text", ""))
+    raw_word = item.get("word")
+    if raw_word is None:
+      raw_word = item.get("text")
+    if raw_word is None:
+      return None
     w_norm = _norm_tok(raw_word)
     if not w_norm:
       return None
@@ -178,7 +224,11 @@ def _extract_aligned_item(
       )
       e = audio_start_sec + float(item.get("end_time", item.get("end", 0.0)))
   else:
-    raw_word = getattr(item, "text", getattr(item, "word", ""))
+    raw_word = getattr(item, "text", None)
+    if raw_word is None:
+      raw_word = getattr(item, "word", None)
+    if raw_word is None:
+      return None
     w_norm = _norm_tok(raw_word)
     if not w_norm:
       return None
@@ -223,12 +273,50 @@ def reconcile_word_timestamps(
     return [], 0
 
   aln_items: List[Tuple[float, float, str]] = []
+  has_non_space_orig = any(
+      any(types._is_cjk_or_sea_char(ch) for ch in w.word) for w in orig_words
+  )
   for item in aligned_items:
     parsed = _extract_aligned_item(
         item, audio_start_sec, audio_end_sec, sample_rate=sample_rate
     )
-    if parsed is not None:
-      aln_items.append(parsed)
+    if parsed is None:
+      continue
+    s_i, e_i, tok_i = parsed
+    if (
+        has_non_space_orig
+        and len(tok_i) > 1
+        and any(types._is_cjk_or_sea_char(ch) for ch in tok_i)
+    ):
+      sub_parts: List[str] = []
+      buf_lat: List[str] = []
+      for ch in tok_i:
+        if unicodedata.category(ch).startswith("M"):
+          if buf_lat:
+            buf_lat.append(ch)
+          elif sub_parts:
+            sub_parts[-1] += ch
+          else:
+            buf_lat.append(ch)
+        elif types._is_cjk_or_sea_char(ch):
+          if buf_lat:
+            sub_parts.append("".join(buf_lat))
+            buf_lat.clear()
+          sub_parts.append(ch)
+        else:
+          buf_lat.append(ch)
+      if buf_lat:
+        sub_parts.append("".join(buf_lat))
+      if len(sub_parts) > 1:
+        tot_c = max(1, sum(len(sp) for sp in sub_parts))
+        span_d = max(0.02, e_i - s_i)
+        cur_t = s_i
+        for sp in sub_parts:
+          sp_d = span_d * (len(sp) / float(tot_c))
+          aln_items.append((cur_t, cur_t + sp_d, sp))
+          cur_t += sp_d
+        continue
+    aln_items.append(parsed)
 
   m = len(aln_items)
   orig_norms = [_norm_tok(w.word) for w in orig_words]
@@ -240,6 +328,8 @@ def reconcile_word_timestamps(
             start=float(w.start),
             end=float(w.end),
             speaker=w.speaker,
+            display_word=w.display_word,
+            confidence=w.confidence,
         )
         for w in orig_words
     ]
@@ -253,6 +343,8 @@ def reconcile_word_timestamps(
             start=round(aln_items[k][0], 4),
             end=round(max(aln_items[k][0] + 0.02, aln_items[k][1]), 4),
             speaker=orig_words[k].speaker,
+            display_word=orig_words[k].display_word,
+            confidence=orig_words[k].confidence,
         )
         for k in range(n)
     ]
@@ -352,6 +444,8 @@ def reconcile_word_timestamps(
           start=round(float(starts[k]), 4),  # type: ignore[arg-type]
           end=round(float(ends[k]), 4),  # type: ignore[arg-type]
           speaker=orig_words[k].speaker,
+          display_word=orig_words[k].display_word,
+          confidence=orig_words[k].confidence,
       )
       for k in range(n)
   ]
@@ -370,6 +464,8 @@ def _enforce_monotonic_words(
           start=float(words[0].start),
           end=max(float(words[0].start) + 0.02, float(words[0].end)),
           speaker=words[0].speaker,
+          display_word=words[0].display_word,
+          confidence=words[0].confidence,
       )
   ]
   for w in words[1:]:
@@ -378,7 +474,14 @@ def _enforce_monotonic_words(
     if e < s + 0.01:
       e = round(s + 0.02, 4)
     out.append(
-        types.WordSegment(word=w.word, start=s, end=e, speaker=w.speaker)
+        types.WordSegment(
+            word=w.word,
+            start=s,
+            end=e,
+            speaker=w.speaker,
+            display_word=w.display_word,
+            confidence=w.confidence,
+        )
     )
   return out
 
@@ -468,12 +571,14 @@ class Qwen3ForcedAligner:
   ``RuntimeWarning`` and returns the input ASR ``WordSegment`` list unchanged.
   """
 
+  accepts_waveform_array: bool = True
+
   def __init__(
       self,
       model_name_or_path: str = DEFAULT_FORCED_ALIGNER_MODEL,
       backend: str = "auto",
       device: str = "cpu",
-      language: str = "en",
+      language: Optional[str] = "en",
       gguf_path: Optional[str] = None,
       audiocpp_cli_path: Optional[str] = None,
       threads: int = 8,
@@ -630,29 +735,35 @@ class Qwen3ForcedAligner:
       wav: np.ndarray,
       words: Sequence[types.WordSegment],
       chunks: List[Dict[str, Any]],
+      language: Optional[str] = None,
   ) -> Tuple[List[types.WordSegment], int]:
     cli_path = self._resolved_cli or self._find_audiocpp_cli()
     if not cli_path:
       raise RuntimeError("audiocpp_cli executable not found.")
     gguf_path = self._resolve_gguf_path()
-    lang_code = normalize_aligner_language(self.language, backend="audiocpp")
+    eff_lang = language if language is not None else self.language
+    lang_code = normalize_aligner_language(eff_lang, backend="audiocpp")
+
+    if len(wav) == 0:
+      return list(words), 0
 
     aligned_all: List[types.WordSegment] = []
     total_matched = 0
     with tempfile.TemporaryDirectory(prefix="diarizers_q3a_") as tmpdir:
       req_list: List[Dict[str, Any]] = []
+      eff_bounds: List[Tuple[float, float]] = []
       for ci, ch in enumerate(chunks):
-        s_idx = max(0, int(round(ch["audio_start_sec"] * _ALIGNER_SR)))
-        e_idx = min(len(wav), int(round(ch["audio_end_sec"] * _ALIGNER_SR)))
-        if e_idx - s_idx < 1600:
-          e_idx = min(len(wav), s_idx + 1600)
+        s_idx, e_idx, eff_s, eff_e = _slice_chunk_bounds(
+            len(wav), ch["audio_start_sec"], ch["audio_end_sec"]
+        )
+        eff_bounds.append((eff_s, eff_e))
         c_wav_path = os.path.join(tmpdir, f"chunk_{ci:04d}.wav")
         _write_wav_int16(c_wav_path, wav[s_idx:e_idx], sr=_ALIGNER_SR)
         c_words = words[ch["word_start_idx"]:ch["word_end_idx"]]
         req_list.append({
             "audio": c_wav_path,
             "language": lang_code,
-            "text": " ".join(w.word for w in c_words),
+            "text": types.join_display_words([w.word for w in c_words]),
         })
 
       seq_path = os.path.join(tmpdir, "requests.json")
@@ -685,11 +796,12 @@ class Qwen3ForcedAligner:
       for ci, ch in enumerate(chunks):
         c_words = words[ch["word_start_idx"]:ch["word_end_idx"]]
         aln_raw = parsed_by_idx.get(ci, [])
+        eff_s, eff_e = eff_bounds[ci]
         rec_words, n_m = reconcile_word_timestamps(
             c_words,
             aln_raw,
-            audio_start_sec=ch["audio_start_sec"],
-            audio_end_sec=ch["audio_end_sec"],
+            audio_start_sec=eff_s,
+            audio_end_sec=eff_e,
             sample_rate=_ALIGNER_SR,
         )
         aligned_all.extend(rec_words)
@@ -702,10 +814,14 @@ class Qwen3ForcedAligner:
       wav: np.ndarray,
       words: Sequence[types.WordSegment],
       chunks: List[Dict[str, Any]],
+      language: Optional[str] = None,
   ) -> Tuple[List[types.WordSegment], int]:
+    if len(wav) == 0:
+      return list(words), 0
     model = self._ensure_transformers_model()
+    eff_lang = language if language is not None else self.language
     lang_name = normalize_aligner_language(
-        self.language, backend="transformers"
+        eff_lang, backend="transformers"
     )
     aligned_all: List[types.WordSegment] = []
     total_matched = 0
@@ -715,14 +831,15 @@ class Qwen3ForcedAligner:
       audios: List[Tuple[np.ndarray, int]] = []
       texts: List[str] = []
       langs: List[str] = []
+      eff_bounds: List[Tuple[float, float]] = []
       for ch in batch:
-        s_idx = max(0, int(round(ch["audio_start_sec"] * _ALIGNER_SR)))
-        e_idx = min(len(wav), int(round(ch["audio_end_sec"] * _ALIGNER_SR)))
-        if e_idx - s_idx < 1600:
-          e_idx = min(len(wav), s_idx + 1600)
+        s_idx, e_idx, eff_s, eff_e = _slice_chunk_bounds(
+            len(wav), ch["audio_start_sec"], ch["audio_end_sec"]
+        )
+        eff_bounds.append((eff_s, eff_e))
         audios.append((wav[s_idx:e_idx].astype(np.float32, copy=False), 16000))
         c_words = words[ch["word_start_idx"]:ch["word_end_idx"]]
-        texts.append(" ".join(w.word for w in c_words))
+        texts.append(types.join_display_words([w.word for w in c_words]))
         langs.append(lang_name)
 
       raw_results = model.align(audio=audios, text=texts, language=langs)
@@ -734,11 +851,12 @@ class Qwen3ForcedAligner:
       for ci, ch in enumerate(batch):
         c_words = words[ch["word_start_idx"]:ch["word_end_idx"]]
         aln_items = raw_results[ci] if ci < len(raw_results) else []
+        eff_s, eff_e = eff_bounds[ci]
         rec_words, n_m = reconcile_word_timestamps(
             c_words,
             aln_items,
-            audio_start_sec=ch["audio_start_sec"],
-            audio_end_sec=ch["audio_end_sec"],
+            audio_start_sec=eff_s,
+            audio_end_sec=eff_e,
             sample_rate=_ALIGNER_SR,
         )
         aligned_all.extend(rec_words)
@@ -748,8 +866,9 @@ class Qwen3ForcedAligner:
 
   def __call__(
       self,
-      audio_input: Union[str, np.ndarray, Tuple[np.ndarray, int]],
+      audio_input: Union[str, os.PathLike, np.ndarray, Tuple[np.ndarray, int]],
       words: Sequence[types.WordSegment],
+      language: Optional[str] = None,
   ) -> List[types.WordSegment]:
     """Refines ``words`` timestamps against ``audio_input``."""
     self.last_alignment_applied = False
@@ -789,10 +908,15 @@ class Qwen3ForcedAligner:
     if not chunks:
       return list(words)
 
+    eff_lang = language if language is not None else self.language
     if backend == "audiocpp":
-      aligned, n_matched = self._align_chunks_audiocpp(wav, words, chunks)
+      aligned, n_matched = self._align_chunks_audiocpp(
+          wav, words, chunks, language=eff_lang
+      )
     else:
-      aligned, n_matched = self._align_chunks_transformers(wav, words, chunks)
+      aligned, n_matched = self._align_chunks_transformers(
+          wav, words, chunks, language=eff_lang
+      )
 
     self.last_alignment_applied = n_matched > 0
     self.last_matched_fraction = float(n_matched) / float(max(1, len(words)))

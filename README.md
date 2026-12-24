@@ -6,25 +6,27 @@
 [![Python Versions](https://img.shields.io/pypi/pyversions/diarizers.svg)](https://pypi.org/project/diarizers/)
 [![Downloads](https://static.pepy.tech/badge/diarizers)](https://www.pepy.tech/projects/diarizers)
 [![arxiv](https://img.shields.io/badge/arXiv-2401.03506-blue.svg)](https://arxiv.org/abs/2401.03506)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/diarizers-community/diarizers/blob/main/examples/diarizers_colab_quickstart.ipynb)
 [![E4B-v2](https://img.shields.io/badge/Hugging_Face-DiarizationLM--Gemma--4--E4B--v2-blue.svg)](https://huggingface.co/diarizers-community/DiarizationLM-Gemma-4-E4B-v2)
 [![12B-v1](https://img.shields.io/badge/Hugging_Face-DiarizationLM--Gemma--4--12B--v1-green.svg)](https://huggingface.co/diarizers-community/DiarizationLM-Gemma-4-12B-v1)
 [![Audio Demo Space](https://img.shields.io/badge/Audio_Demo-spaces%2Fdiarizers-blue.svg)](https://huggingface.co/spaces/diarizers-community/diarizers)
 [![Text Demo Space](https://img.shields.io/badge/Text_Demo-DiarizationLM--GGUF-blue.svg)](https://huggingface.co/spaces/diarizers-community/DiarizationLM-GGUF)
 
-**`diarizers`** is a unified, self-contained **Apache-2.0** Python library and CLI for end-to-end **speaker-attributed automatic speech recognition**:
+**`diarizers`** (`v1.4.0`) is a unified, self-contained **Apache-2.0** Python library and CLI for end-to-end **multilingual speaker-attributed automatic speech recognition**:
 
-1. **ASR (`diarizers.asr`)**: [`openai/whisper-large-v3-turbo`](https://huggingface.co/openai/whisper-large-v3-turbo) (or `Qwen/Qwen3-ASR` GGUF via `audio.cpp`).
-2. **Word-Level Forced Alignment (`diarizers.forced_alignment`)**: [`Qwen/Qwen3-ForcedAligner-0.6B`](https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B) via `audio.cpp` GGUF (CPU) or `qwen-asr` (GPU/CPU), enabled by default in `best-quality`, `max`, and `balanced`.
-3. **Overlap-Aware Acoustic Diarization (`diarizers.diarization`, `diarizers.flaxspeaker_encoder`, `diarizers.spectral`)**: Standalone pure-PyTorch [`pyannote/segmentation-3.0`](https://huggingface.co/pyannote/segmentation-3.0) + diarization-adapted [`FlaxSpeaker`](https://huggingface.co/collections/wq2012/flaxspeaker) `SimAM-ERes2Conformer` / [`ECAPA-TDNN`](https://huggingface.co/speechbrain/spkrec-ecapa-voxceleb) embeddings + `powerset_ward` auto-`K` clustering.
-4. **Multilingual DiarizationLM & `LG-TPST` (`diarizers.llm`, `diarizers.alignment`)**: [`DiarizationLM-Gemma-4-12B-v1`](https://huggingface.co/diarizers-community/DiarizationLM-Gemma-4-12B-v1) and [`DiarizationLM-Gemma-4-E4B-v2`](https://huggingface.co/diarizers-community/DiarizationLM-Gemma-4-E4B-v2) (`Q4_K_M` GGUF on CPU, `bfloat16` Safetensors on GPU) with Myers bit-parallel exact `TPST` and Locality-Gated Speaker Transfer (`LG-TPST`).
-5. **Hybrid Overlap-Aware RTTM & Exact Evaluation (`diarizers.types`, `diarizers.evaluation`)**: Acoustic-margin-gated Stage 2 + Stage 4 fusion for RTTM export, plus pure-NumPy/SciPy continuous-time **DER / JER** (`< 1e-7` parity vs `pyannote.metrics` / NIST `md-eval`) and **WER / WDER / cpWER / SpkCntMAE**.
+1. **Fast & Multilingual ASR (`diarizers.asr`)**: [`openai/whisper-large-v3-turbo`](https://huggingface.co/openai/whisper-large-v3-turbo) via **`FasterWhisperWordASR`** (`faster-whisper` / CTranslate2, `4–8×` faster) or **`WhisperWordASR`** (`transformers`), plus `AudioCppASR` (`Qwen3-ASR` GGUF) — with **automatic language detection**, **dual-track cased/punctuated display text**, and **script-aware CJK/SEA tokenization**.
+2. **Word-Level Forced Alignment (`diarizers.forced_alignment`)**: [`Qwen/Qwen3-ForcedAligner-0.6B`](https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B) via `audio.cpp` GGUF (CPU) or `qwen-asr` (GPU/CPU), enabled by default in `best-quality`, `max`, and `balanced`, with automatic language propagation and multi-character CJK/Japanese reconciliation.
+3. **Overlap-Aware Acoustic Diarization (`diarizers.diarization`, `diarizers.flaxspeaker_encoder`, `diarizers.spectral`)**: Standalone pure-PyTorch [`pyannote/segmentation-3.0`](https://huggingface.co/pyannote/segmentation-3.0) + diarization-adapted [`FlaxSpeaker`](https://huggingface.co/collections/wq2012/flaxspeaker) `SimAM-ERes2Conformer` / [`ECAPA-TDNN`](https://huggingface.co/speechbrain/spkrec-ecapa-voxceleb) embeddings + memory-bounded `powerset_ward` auto-`K` clustering, universal **`.wav`/`.mp3`/`.m4a`/`.mp4`/`.ogg`/`.opus`/`.webm`** decoding, and word-level **acoustic confidence + Top-2 speaker candidates**.
+4. **Multilingual DiarizationLM & `LG-TPST` (`diarizers.llm`, `diarizers.alignment`)**: [`DiarizationLM-Gemma-4-12B-v1`](https://huggingface.co/diarizers-community/DiarizationLM-Gemma-4-12B-v1) and [`DiarizationLM-Gemma-4-E4B-v2`](https://huggingface.co/diarizers-community/DiarizationLM-Gemma-4-E4B-v2) with CPU/CUDA **`Q4_K_M` GGUF (`n_gpu_layers=-1`)**, **`bfloat16`**, and **`4-bit`/`8-bit` `bitsandbytes`** consumer-GPU quantization + Myers bit-parallel exact `TPST` and `LG-TPST`.
+5. **Drop-In Ecosystem Plugins & Exact Evaluation (`diarizers.adapters`, `diarizers.evaluation`)**: One-line **`refine_whisperx`**, **`refine_pyannote`**, **`refine_rttm`**, and `diarizers refine` CLI for existing WhisperX/pyannote workflows, Hybrid Overlap-Aware RTTM export, and pure-NumPy/SciPy continuous-time **DER / JER** (`< 1e-7` vs `pyannote.metrics` / NIST `md-eval`) and **WER / WDER / cpWER / SpkCntMAE**.
 
 ## Table of Contents
 
 * [Quickstart](#quickstart)
+* [Drop-In Adapters for WhisperX & pyannote.audio](#drop-in-adapters-for-whisperx--pyannoteaudio)
 * [Pipeline Profiles (Choosing the Best Config)](#pipeline-profiles-choosing-the-best-config)
 * [Architecture](#architecture)
-* [Benchmark Results (`v1.3.0`)](#benchmark-results-v130)
+* [Benchmark Results](#benchmark-results)
 * [Usage Guide](#usage-guide)
 * [Pretrained Models on Hugging Face](#pretrained-models-on-hugging-face)
 * [Version History](#version-history)
@@ -39,51 +41,91 @@
 ### Installation
 
 ```bash
-# Recommended full install (ASR + Forced Aligner + FlaxSpeaker/ECAPA + GGUF CPU LLM + DER/JER)
-pip install -U "diarizers[align,audio,llm]"
+# Recommended full inference install (Faster-Whisper + Forced Aligner + Media/PyAV + GGUF LLM)
+pip install -U "diarizers[all]"
 
-# Minimal core install (ASR + Acoustic Diarization + TPST/LG-TPST + DER/JER/WDER)
+# Or pick only the extras you need:
+pip install -U "diarizers[fast-asr,llm]"    # 4-8x faster CTranslate2 Whisper + GGUF LLM
+pip install -U "diarizers[align,llm]"       # Qwen3-ForcedAligner + GGUF LLM
+pip install -U "diarizers[gpu-quant]"       # 4-bit / 8-bit bitsandbytes HF GPU quantization
+pip install -U "diarizers[train]"           # LoRA SFT fine-tuning (transformers>=5, peft, trl)
+
+# Minimal core install (Whisper ASR + Acoustic Diarization + TPST/LG-TPST + DER/JER/WDER)
 pip install -U diarizers
 ```
 
-*(Optional fast CPU forced alignment: if [`audio.cpp`](https://github.com/audio-cpp/audio.cpp)'s `audiocpp_cli` is on `PATH` or set via `DIARIZERS_AUDIOCPP_CLI`, `Qwen3ForcedAligner(backend="auto")` automatically uses `qwen3-forced-aligner-0.6b-f16.gguf` on CPU without needing `qwen-asr`.)*
+*(Any `.mp3`, `.m4a`, `.mp4`, `.ogg`, `.opus`, `.webm`, `.aac`, `.flac`, or `.wav` input is decoded automatically via `soundfile` with zero-temp-file `ffmpeg`, `av`, and `torchaudio` fallbacks. If [`audio.cpp`](https://github.com/audio-cpp/audio.cpp)'s `audiocpp_cli` is on `PATH` or set via `DIARIZERS_AUDIOCPP_CLI`, `Qwen3ForcedAligner(backend="auto")` automatically uses `qwen3-forced-aligner-0.6b-f16.gguf` on CPU without needing `qwen-asr`.)*
 
 ### Python One-Liner
 
 ```python
 import diarizers
 
-# Default ("best-quality"): Whisper-large-v3-turbo + Qwen3-ForcedAligner-0.6B +
-# FlaxSpeaker-XL-Diar-Adapt + DiarizationLM-Gemma-4-12B-v1 (3.52% WDER, 22.82% Strict DER)
-# Automatically uses Q4_K_M GGUF on CPU when llama-cpp-python is installed.
+# Default ("best-quality"): Whisper-large-v3-turbo (auto-uses faster-whisper if installed) +
+# Qwen3-ForcedAligner-0.6B + FlaxSpeaker-XL-Diar-Adapt + DiarizationLM-Gemma-4-12B-v1
+# Auto-detects language (EN/ZH/JA/ES/FR/...) and preserves capitalization & punctuation!
 pipe = diarizers.DiarizersPipeline.from_pretrained()
 
-# For maximum SOTA accuracy on GPU or multi-speaker meetings (3.47% WDER, 7.01% AMI):
-# pipe = diarizers.DiarizersPipeline.from_pretrained(profile="max", device="cuda:0")
+# Consumer 12-16 GB GPU (e.g. Colab T4 / RTX 3060 / 4070) — offloads 12B Q4_K_M GGUF to VRAM:
+# pipe = diarizers.DiarizersPipeline.from_pretrained(profile="max", device="cuda:0", llm_backend="gguf")
 
-# For 16 GiB RAM laptops / fast CPU (~7.6 GiB RAM, 2x faster LLM):
+# Or 4-bit bitsandbytes HF quantization on GPU (requires transformers>=5.0 + diarizers[gpu-quant]):
+# pipe = diarizers.DiarizersPipeline.from_pretrained(profile="best-quality", device="cuda:0", llm_quantization="4bit")
+
+# 16 GiB RAM CPU laptops (~7.6 GiB RAM, 2x faster LLM):
 # pipe = diarizers.DiarizersPipeline.from_pretrained(profile="fast")
 
-transcript = pipe("conversation.wav", num_speakers=None)  # Auto-detects 1..10 speakers
+transcript = pipe("meeting.mp4", num_speakers=None)  # Auto-detects language & 1..10 speakers
 
-print(transcript.to_diarized_text())                                  # "<speaker:1> hello ... <speaker:2> hi ..."
-print(transcript.to_rttm(recording_id="session_01"))                  # Overlap-aware Hybrid RTTM (default)
-print(transcript.to_rttm(recording_id="session_01", allow_overlap=False))  # Non-overlapping RTTM (7.27% NIST DER)
-print(transcript.to_srt())                                            # SRT subtitles with [Speaker k]
-print(transcript.to_vtt())                                            # WebVTT subtitles
+print(transcript.language)                                               # e.g. "en", "zh", "ja", "es"
+print(transcript.to_diarized_text())                                     # "<speaker:1> Hello, Laura! ... <speaker:2> Hi, Tom!"
+print(transcript.to_diarized_text(preserve_punctuation=False))           # Normalized lowercase for WDER/eval
+print(transcript.to_rttm(recording_id="session_01"))                     # Overlap-aware Hybrid RTTM (default)
+print(transcript.to_rttm(recording_id="session_01", allow_overlap=False))# Non-overlapping RTTM (7.27% NIST DER)
+print(transcript.to_srt())                                               # Punctuated SRT subtitles with [Speaker k]
+print(transcript.to_vtt())                                               # Punctuated WebVTT subtitles
 ```
 
 ### CLI Quickstart
 
 ```bash
-# Default best-quality end-to-end inference:
-diarizers run --audio conversation.wav --output-rttm out.rttm --output-srt out.srt
+# Default best-quality end-to-end inference (supports .wav, .mp3, .m4a, .mp4, .webm, etc.):
+diarizers run --audio meeting.m4a --output-rttm out.rttm --output-srt out.srt
 
-# Maximum SOTA accuracy on GPU:
-diarizers run --audio meeting.wav --profile max --device cuda:0 --output-rttm meeting.rttm
+# Maximum SOTA accuracy on a 16 GB consumer GPU with GGUF CUDA offloading:
+diarizers run --audio meeting.mp4 --profile max --device cuda:0 --llm-backend gguf --output-rttm meeting.rttm
+
+# Refine existing WhisperX JSON or pyannote RTTM outputs with DiarizationLM in one command:
+diarizers refine --whisperx-json whisperx_out.json --output-json refined.json --split-segments
+diarizers refine --rttm pyannote.rttm --transcript-json words.json --output-rttm refined.rttm --output-srt refined.srt
 
 # Evaluate exact continuous-time DER & JER (Strict, or add --collar 0.25 --skip-overlap for NIST):
 diarizers evaluate --ref-rttm ref.rttm --hyp-rttm out.rttm
+```
+
+---
+
+## Drop-In Adapters for WhisperX & pyannote.audio
+
+Already using [`WhisperX`](https://github.com/m-bain/whisperX) or [`pyannote.audio`](https://github.com/pyannote/pyannote-audio)? Add **`DiarizationLM` + `LG-TPST`** speaker boundary refinement in **one line of code** without replacing your existing stack:
+
+```python
+import diarizers
+
+# 1. Refine any WhisperX output dict (preserves timestamps, punctuation, scores & SPEAKER_XX labels)
+refined_wx = diarizers.refine_whisperx(
+    whisperx_result,
+    device="cuda:0",                         # or "cpu" (auto-uses Q4_K_M GGUF)
+    split_segments_on_speaker_change=True,   # cleanly splits mid-segment speaker turns
+)
+
+# 2. Refine any pyannote.core.Annotation + word-timestamped transcript
+transcript = diarizers.refine_pyannote(pyannote_annotation, whisperx_result)
+print(transcript.to_diarized_text())
+refined_ann = transcript.to_pyannote_annotation()  # Back to pyannote.core.Annotation
+
+# 3. Refine any RTTM file + transcript JSON / word list
+transcript = diarizers.refine_rttm("pyannote.rttm", words_or_whisperx_dict)
 ```
 
 ---
@@ -101,52 +143,54 @@ Use `profile=...` (Python) or `--profile ...` (CLI) to trade off accuracy, speed
 | **`"acoustic-only"`** | `no-llm`, `realtime` | `None` *(opt-in)* | `ECAPA-TDNN` (`20.8M`) | `None` | 5.65 / 6.96 | **23.19 / 8.03** | 0.239 | **Ultra-low-resource CPU (`< 2 GiB` RAM)** |
 
 **Tips for best results:**
-- **Highest accuracy**: Use `profile="max"` on GPU (`device="cuda:0"`, `transformers>=5.0.0` for `bfloat16` Gemma 4) or `profile="best-quality"` for single-encoder deployment.
+- **Highest accuracy on 12–16 GB consumer GPU (T4 / RTX 3060 / 4070)**: Use `profile="max", device="cuda:0", llm_backend="gguf"` (automatically offloads `12B-v1` `Q4_K_M` to GPU via `n_gpu_layers=-1`) or `llm_quantization="4bit"` with `transformers>=5.0.0`.
+- **Fastest ASR**: Install `diarizers[fast-asr]` (`faster-whisper`) — `asr_backend="auto"` automatically uses CTranslate2 Whisper (`4–8×` faster on CPU & GPU).
 - **Best NIST / single-speaker RTTM**: Pass `allow_overlap=False` (Python) or `--no-overlap` (CLI) to `to_rttm()` to lower NIST DER from `7.79% → 7.27%` (`10.62%` JER).
 - **Best overlap-aware / Strict DER**: Keep the default `to_rttm()` (`mode="hybrid", allow_overlap=True`) — it preserves Stage 2's simultaneous overlap detection while applying `DiarizationLM` edits on acoustically ambiguous frames (`p_old - p_new <= 0.50`).
-- **Missing optional aligner runtime**: If `qwen-asr` and `audiocpp_cli` are not installed, profile defaults warn and fall back cleanly to Whisper timestamps; pass `word_aligner=None` / `--word-aligner none` to disable explicitly.
+- **Missing optional aligner runtime**: If `qwen-asr` and `audiocpp_cli` are not installed, profile defaults warn and fall back cleanly to ASR timestamps; pass `word_aligner=None` / `--word-aligner none` to disable explicitly.
 
 ---
 
 ## Architecture
 
 ```text
-Audio (WAV / FLAC / MP3 / 16 kHz mono NumPy array)
-  ├──> Stage 1: ASR (diarizers.asr)
-  │      └── WhisperWordASR (whisper-large-v3-turbo) or AudioCppASR (Qwen3-ASR)
-  │            ──> Coarse WordSegments [start, end, word]
+Audio / Video (WAV / FLAC / MP3 / M4A / MP4 / OGG / OPUS / WEBM — decoded once)
+  ├──> Stage 1: Multilingual ASR (diarizers.asr)
+  │      └── FasterWhisperWordASR (CTranslate2) / WhisperWordASR (HF) / AudioCppASR
+  │            ──> Auto language detection + Dual-track WordSegments (norm word + display_word)
   │                  │
   │                  ▼
   │    Stage 1.5: Offline Forced Alignment (diarizers.forced_alignment — ON in best-quality/max/balanced)
   │      └── Qwen3ForcedAligner / AudioCppForcedAligner (Qwen/Qwen3-ForcedAligner-0.6B)
-  │            └── Pause-aware ~30s chunking + Levenshtein DP 1-to-1 reconciliation (100% ASR words preserved)
+  │            └── Auto-propagated language + Pause-aware ~30s chunks + Levenshtein DP (EN/ZH/JA/code-switching)
   │
   └──> Stage 2: Powerset Acoustic Diarization (diarizers.diarization, flaxspeaker_encoder, spectral)
-         ├── PyanNetSegmentation (pyannote/segmentation-3.0 overlapping 10s clean-speaker masks)
+         ├── PyanNetSegmentation (pyannote/segmentation-3.0, memory-bounded mini-batch windowing)
          ├── Speaker Encoder: FlaxSpeaker-XL-Diar-Adapt, ECAPA-TDNN, or Dual-Encoder Fusion
          └── powerset_ward: Ward Auto-K + Cannot-Link Cosine EM + Balanced Centering + Soft Stitching
                ──> Frame Posteriors P(t, k) (raw & smoothed) + Two-Threshold Overlap-Aware Turns
                      │
                      ▼
-       Stage 3: Soft Posterior Alignment (diarizers.alignment)
-         └── assign_speakers_from_probs_with_map (raw P when forced-aligned, smoothed P otherwise)
+       Stage 3: Soft Posterior Alignment & Uncertainty (diarizers.alignment)
+         ├── assign_speakers_from_probs_with_map (raw P when forced-aligned, smoothed P otherwise)
+         └── compute_word_speaker_confidence (per-word acoustic confidence & Top-2 candidates)
                      │
                      ▼
        Stage 4: DiarizationLM Post-Processing & LG-TPST (diarizers.llm, diarizers.alignment)
-         ├── DiarizationLM-Gemma-4-12B-v1 or E4B-v2 (CPU Q4_K_M GGUF / GPU bfloat16)
+         ├── DiarizationLM-Gemma-4-12B-v1 or E4B-v2 (CPU/CUDA GGUF, bfloat16, or 4-bit/8-bit bnb)
          └── Hungarian Chunk Reconciliation + Myers Bit-Parallel TPST + Locality-Gated TPST
                      │
                      ▼
-       Stage 5: Hybrid RTTM Fusion & Exports (diarizers.alignment, diarizers.types)
+       Stage 5: Hybrid RTTM Fusion, Adapters & Exports (diarizers.alignment, types, adapters)
          ├── fuse_frame_probs_with_llm (margin-gated Stage 2 + Stage 4 fusion, preserves overlap)
-         └── DiarizedTranscript (Diarized Text, Hybrid/Acoustic/Word RTTM, SRT, WebVTT, JSON)
+         └── DiarizedTranscript (Punctuated Text, Hybrid/Acoustic/Word RTTM, pyannote Annotation, SRT, VTT, JSON)
 ```
 
 ---
 
-## Benchmark Results (`v1.3.0`)
+## Benchmark Results
 
-All benchmarks are evaluated **blind** on **211 held-out test recordings** (`42.16h`, `395,782` words: `172` Fisher calls, `20` CALLHOME-English calls, `3` ICSI meetings, and `16` AMI `Mix-Headset` meetings) with automatic speaker counting (no oracle `K`) and all hyperparameters locked on a disjoint 60-recording dev set (`19.0h`).
+All benchmarks are evaluated **blind** on **211 held-out test recordings** (`42.16h`, `395,782` words: `172` Fisher calls, `20` CALLHOME-English calls, `3` ICSI meetings, and `16` AMI `Mix-Headset` meetings) with automatic speaker counting (no oracle `K`) and all hyperparameters locked on a disjoint 60-recording dev set (`19.0h`). Verified bit-for-bit regression parity between `v1.3.0` and `v1.4.0` across normalized transcripts, speaker assignments, and Hybrid/Non-Overlap RTTMs.
 
 ### 1. Word-Level Diarization (`WDER`, `cpWER`, `SpkCntMAE`)
 
@@ -196,21 +240,22 @@ from diarizers import (
     DiarizationPipeline,
     ECAPASpectralDiarizer,
     FLAXSPEAKER_XL_DIAR_PRESET,
+    FasterWhisperWordASR,
     Qwen3ForcedAligner,
-    WhisperWordASR,
 )
 
 pipe = DiarizationPipeline(
-    asr=WhisperWordASR("openai/whisper-large-v3-turbo", device="cuda:0"),
-    word_aligner=Qwen3ForcedAligner(device="cuda:0", language="en"),
+    asr=FasterWhisperWordASR("openai/whisper-large-v3-turbo", device="cuda:0", language=None),
+    word_aligner=Qwen3ForcedAligner(device="cuda:0", language=None),
     diarizer=ECAPASpectralDiarizer(preset=FLAXSPEAKER_XL_DIAR_PRESET, device="cuda:0"),
     llm_refiner=DiarizationLMRefiner(
         model_path_or_repo="diarizers-community/DiarizationLM-Gemma-4-12B-v1",
-        backend="auto",  # GGUF on CPU, bfloat16 transformers on GPU
+        backend="gguf",      # Auto-offloads all layers to CUDA (n_gpu_layers=-1)
+        device="cuda:0",
     ),
     use_locality_gate=True,
 )
-result = pipe("meeting.wav")
+result = pipe("meeting.mp4")
 ```
 
 ### 2. Post-Processing Any Existing Diarized Transcript
@@ -246,9 +291,14 @@ metrics = compute_corpus_metrics(utterances, hyp_spk_field="hyp_spk_llm", bootst
 ### 4. Full CLI Reference (`diarizers` & `scripts/`)
 
 ```bash
-# Inference with profile / aligner / RTTM options:
-diarizers run --audio call.wav --profile best-quality --output-rttm call.rttm --output-json call.json
-diarizers run --audio call.wav --profile fast --word-aligner qwen3 --no-overlap --output-rttm call.rttm
+# Inference with profile / ASR backend / language / quantization / RTTM options:
+diarizers run --audio call.m4a --profile best-quality --asr-backend auto --language auto --output-rttm call.rttm
+diarizers run --audio call.mp4 --profile best-quality --device cuda:0 --llm-quantization 4bit --output-srt call.srt
+diarizers run --audio call.wav --profile fast --word-aligner qwen3 --no-overlap --no-punctuation
+
+# Drop-in refinement for WhisperX JSON or pyannote/external RTTM files:
+diarizers refine --whisperx-json wx.json --output-json wx_refined.json --split-segments
+diarizers refine --rttm pyannote.rttm --transcript-json words.json --output-rttm out.rttm --output-srt out.srt
 
 # Evaluation (RTTM DER/JER or JSON WDER/cpWER):
 diarizers evaluate --ref-rttm ref.rttm --hyp-rttm call.rttm --collar 0.25 --skip-overlap
@@ -260,8 +310,9 @@ diarizers train --train-json sft.json --model-name-or-path google/gemma-4-E4B --
 diarizers export --model-dir ./lora_ckpt --output-dir ./merged --base-model google/gemma-4-E4B --output-gguf model-q4_k_m.gguf
 ```
 
-### 5. Interactive Demos
+### 5. Interactive Demos & Notebooks
 
+- **Google Colab T4 Quickstart**: [`examples/diarizers_colab_quickstart.ipynb`](examples/diarizers_colab_quickstart.ipynb)
 - **End-to-End Audio Pipeline Space**: [`spaces/diarizers-community/diarizers`](https://huggingface.co/spaces/diarizers-community/diarizers) (or run locally via `pip install gradio && python hf_space/app.py`)
 - **Text-Only DiarizationLM GGUF Space**: [`spaces/diarizers-community/DiarizationLM-GGUF`](https://huggingface.co/spaces/diarizers-community/DiarizationLM-GGUF)
 
@@ -285,8 +336,9 @@ diarizers export --model-dir ./lora_ckpt --output-dir ./merged --base-model goog
 
 ## Version History
 
-| Version | Core Technical Additions | Headline Benchmark Gains (211 Held-Out Test Recordings) |
+| Version | Core Technical Additions | Verified Impact & Highlights |
 | :--- | :--- | :--- |
+| **`v1.4.0`** | **Dual-track cased/punctuated `display_word`** (`preserve_punctuation=True`); universal zero-temp-file **`ffmpeg`/`av`/`torchaudio` media decoding** (`.mp3`/`.m4a`/`.mp4`/`.ogg`/`.opus`/`.webm`) + single-decode waveform reuse; **end-to-end multilingual auto-detection** & CJK/Japanese forced-alignment reconciliation (`100%` token match on EN, ZH, ZH+EN, JA); **`FasterWhisperWordASR`** (`faster-whisper`); drop-in **`refine_whisperx` / `refine_pyannote` / `refine_rttm`** adapters & `diarizers refine` CLI; **CUDA `n_gpu_layers=-1` GGUF offload & `4-bit`/`8-bit` `bitsandbytes`**; word-level **acoustic confidence & Top-2 candidates**; **memory-bounded long-audio windowing** & Colab T4 notebook. | **100% bit-for-bit regression parity** vs `v1.3.0` on WDER, speaker labels, and Hybrid/Non-Overlap RTTM; **`1.000` forced-align match** across EN/ZH/ZH+EN/JA (Japanese improved `0.391 → 1.000`); **`11×` lower peak segmentation memory** on 30-min audio (`41.8 MB` extra alloc). |
 | **`v1.3.0`** | Offline **`Qwen3-ForcedAligner-0.6B`** (`audio.cpp` GGUF + `qwen-asr`, default ON in `best-quality`/`max`/`balanced`) with Levenshtein DP reconciliation & raw-posterior Stage 3 alignment; pure-NumPy/SciPy exact continuous-time **DER / JER** (`< 1e-7` vs `pyannote.metrics`); two-threshold overlap-aware Stage 2 decoding + **acoustic-margin-gated Hybrid RTTM** (`to_rttm`). | **Micro WDER `3.79% → 3.47%`**, **Macro WDER `5.14% → 4.69%`**, **AMI `7.92% → 7.01%`**, **ICSI `6.53% → 5.80%`**; **Strict DER `30.35% → 22.85%` (`-7.52 pp`)**, **Strict JER `33.18% → 26.84%`**, **NIST DER `11.57% → 7.79%`** (`7.27%` non-overlap). |
 | **`v1.2.0`** | Diarization-trained [`FlaxSpeaker`](https://huggingface.co/collections/wq2012/flaxspeaker) `SimAM-ERes2Conformer` models (`xl_diar_adapt`, `v2_diar`, `xl_diar_pfas`) with automatic **per-segment CMVN**, **dual-encoder `XL-Diar-Adapt + ECAPA` fusion**, automatic encoder calibration (`adapt_preset_for_encoder`), and 5-tier profiles. | **Micro WDER `3.88% → 3.79%`**, **Macro WDER `5.25% → 5.14%`**, **AMI `8.11% → 7.92%`**, **`SpkCntMAE` `0.239 → 0.174` (`-27%`)**. |
 | **`v1.1.0`** | Overlapping **`powerset_ward`** diarization (`pyannote/segmentation-3.0` + Ward auto-`K` + cannot-link cosine EM + balanced speaker-centroid centering + soft powerset stitching); pure-PyTorch `FlaxSpeaker` integration; multilingual **`DiarizationLM-Gemma-4-12B-v1`** & **`E4B-v2`**; configurable quality/speed profiles. | **Micro WDER `7.10% → 3.88%`**, **Macro WDER `12.67% → 5.25%`**, **ICSI `23.11% → 6.50%`**, **AMI `20.09% → 8.11%`**, **`SpkCntMAE` `1.018 → 0.239` (`-76%`)**. |
@@ -301,18 +353,20 @@ diarizers/
 ├── src/diarizers/
 │   ├── __init__.py            # Public API exports
 │   ├── configs.py             # PipelineProfiles, DiarizationPresets, PromptConfig
-│   ├── asr.py                 # WhisperWordASR, AudioCppASR, PrecomputedASR
-│   ├── forced_alignment.py    # Qwen3ForcedAligner & AudioCppForcedAligner
-│   ├── diarization.py         # PyanNetSegmentation, ECAPA, powerset_ward & overlap-aware RTTM
+│   ├── asr.py                 # FasterWhisperWordASR, WhisperWordASR, AudioCppASR, PrecomputedASR
+│   ├── forced_alignment.py    # Qwen3ForcedAligner & AudioCppForcedAligner (multilingual DP)
+│   ├── diarization.py         # Universal audio I/O, PyanNetSegmentation, ECAPA, powerset_ward & RTTM
 │   ├── flaxspeaker_encoder.py # Pure-PyTorch FlaxSpeaker SimAM-ERes2Conformer + Hybrid-PFAS
 │   ├── spectral.py            # Ward auto-K, balanced centering, cosine EM & SpectralClusterer
-│   ├── alignment.py           # Frame-posterior alignment, Hybrid RTTM fusion, Myers TPST & LG-TPST
-│   ├── llm.py                 # DiarizationLMRefiner (llama.cpp GGUF & HF Transformers)
-│   ├── pipeline.py            # DiarizersPipeline orchestrator
-│   ├── types.py               # WordSegment, SpeakerTurn, DiarizedTranscript (RTTM/SRT/VTT/JSON)
+│   ├── alignment.py           # Dual-track tokenizer, confidence/Top-2, Hybrid RTTM fusion, TPST/LG-TPST
+│   ├── llm.py                 # DiarizationLMRefiner (CPU/CUDA GGUF & HF bfloat16/4-bit/8-bit)
+│   ├── adapters.py            # Drop-in refine_whisperx, refine_pyannote & refine_rttm plugins
+│   ├── pipeline.py            # DiarizersPipeline orchestrator (single-decode, auto-lang propagation)
+│   ├── types.py               # WordSegment, SpeakerTurn, DiarizedTranscript (RTTM/pyannote/SRT/VTT/JSON)
 │   ├── evaluation.py          # Continuous-time DER/JER, WER/WDER/cpWER/SpkCntMAE & bootstrap CIs
 │   ├── dataprep.py / train.py / export.py  # SFT data prep, LoRA fine-tuning & GGUF export
-│   └── cli.py                 # `diarizers` CLI entrypoint
+│   └── cli.py                 # `diarizers` CLI entrypoint (run, refine, evaluate, prepare-data, train, export)
+├── examples/                  # Ready-to-run Colab T4 GPU quickstart notebook
 ├── scripts/                   # Standalone inference, evaluation, dataprep, training & export scripts
 ├── hf_space/                  # Interactive CPU Gradio (`app.py`) & static browser (`index.html`) demos
 └── tests/test_diarizers.py    # Unit & regression test suite

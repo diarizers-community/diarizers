@@ -1,8 +1,12 @@
 """Unified 4-stage ASR + Diarization + Alignment + DiarizationLM Pipeline."""
 
+from __future__ import annotations
+
 from collections.abc import Callable, Sequence
 import dataclasses
-from typing import Any, List, Optional, Tuple, Union
+import importlib.util
+import os
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 
@@ -86,7 +90,10 @@ class DiarizersPipeline:
       word_aligner_backend: str = "auto",
       word_aligner_gguf_path: Optional[str] = None,
       audiocpp_cli_path: Optional[str] = None,
-      language: str = "en",
+      language: Optional[str] = None,
+      asr_backend: str = "auto",
+      llm_quantization: Optional[str] = None,
+      llm_n_gpu_layers: Optional[int] = None,
   ) -> "DiarizersPipeline":
     """Constructs a complete DiarizersPipeline from open-source checkpoints."""
     prof = configs.resolve_pipeline_profile(profile)
@@ -143,9 +150,34 @@ class DiarizersPipeline:
           strict=aligner_strict,
       )
 
-    asr_engine = asr_lib.WhisperWordASR(
-        model_name_or_path=resolved_asr, device=device, language=language
-    )
+    asr_b = str(asr_backend or "auto").strip().lower().replace("_", "-")
+    if asr_b == "auto":
+      use_fast_asr = importlib.util.find_spec("faster_whisper") is not None
+    elif asr_b in ("faster-whisper", "ctranslate2", "fast"):
+      use_fast_asr = True
+    elif asr_b in ("transformers", "hf", "whisper"):
+      use_fast_asr = False
+    else:
+      raise ValueError(
+          f"Unknown asr_backend '{asr_backend}'. "
+          "Choose 'auto', 'transformers', or 'faster-whisper'."
+      )
+
+    if use_fast_asr:
+      asr_engine: Callable[..., List[types.WordSegment]] = (
+          asr_lib.FasterWhisperWordASR(
+              model_name_or_path=resolved_asr,
+              device=device,
+              language=language,
+          )
+      )
+    else:
+      asr_engine = asr_lib.WhisperWordASR(
+          model_name_or_path=resolved_asr,
+          device=device,
+          language=language,
+      )
+
     diar_engine = diar_lib.ECAPASpectralDiarizer(
         preset=resolved_preset,
         device=device,
@@ -159,6 +191,8 @@ class DiarizersPipeline:
             backend=llm_backend,
             prompt_config=p_cfg,
             device=device,
+            quantization=llm_quantization,
+            n_gpu_layers=llm_n_gpu_layers,
         )
         if resolved_llm
         else None
@@ -182,23 +216,63 @@ class DiarizersPipeline:
 
   def __call__(
       self,
-      audio_input: Union[str, np.ndarray, Tuple[np.ndarray, int]],
+      audio_input: Union[str, os.PathLike, np.ndarray, Tuple[np.ndarray, int]],
       utterance_id: str = "audio",
       num_speakers: Optional[int] = None,
       precomputed_words: Optional[Sequence[types.WordSegment]] = None,
       precomputed_turns: Optional[Sequence[types.SpeakerTurn]] = None,
   ) -> types.DiarizedTranscript:
     """Executes ASR, Forced Alignment, Diarization, Alignment, and LLM."""
+    # Decode file paths once when multiple built-in stages share the waveform.
+    shared_wav: Optional[np.ndarray] = None
+    if isinstance(audio_input, (str, os.PathLike)):
+      builtin_stages = 0
+      if precomputed_words is None and getattr(
+          self.asr_backend, "accepts_waveform_array", False
+      ):
+        builtin_stages += 1
+      if self.word_aligner is not None and getattr(
+          self.word_aligner, "accepts_waveform_array", False
+      ):
+        builtin_stages += 1
+      if precomputed_turns is None and getattr(
+          self.diarizer_backend, "accepts_waveform_array", False
+      ):
+        builtin_stages += 1
+      if builtin_stages >= 2:
+        shared_wav = diar_lib.load_audio_16k(audio_input, target_sr=16000)
+
+    def _stage_audio(stage_obj: Any) -> Any:
+      if shared_wav is not None and getattr(
+          stage_obj, "accepts_waveform_array", False
+      ):
+        return shared_wav
+      return audio_input
+
     # Stage 1: Word-timestamped ASR
     if precomputed_words is not None:
       words = list(precomputed_words)
+      detected_lang = None
     else:
-      words = self.asr_backend(audio_input)
+      words = self.asr_backend(_stage_audio(self.asr_backend))
+      detected_lang = getattr(
+          self.asr_backend, "last_detected_language", None
+      )
 
     # Stage 1.5: Offline Word-Level Forced Alignment (optional, profile-driven)
     used_forced_aligner = False
     if self.word_aligner is not None and words:
-      words = self.word_aligner(audio_input, words)
+      al_audio = _stage_audio(self.word_aligner)
+      al_lang = getattr(self.word_aligner, "language", None)
+      should_pass_lang = (
+          isinstance(self.word_aligner, forced_alignment.Qwen3ForcedAligner)
+          and detected_lang is not None
+          and (al_lang is None or str(al_lang).strip().lower() in ("", "auto"))
+      )
+      if should_pass_lang:
+        words = self.word_aligner(al_audio, words, language=detected_lang)
+      else:
+        words = self.word_aligner(al_audio, words)
       used_forced_aligner = bool(
           getattr(self.word_aligner, "last_alignment_applied", True)
       )
@@ -207,7 +281,9 @@ class DiarizersPipeline:
     if precomputed_turns is not None:
       turns = list(precomputed_turns)
     else:
-      turns = self.diarizer_backend(audio_input, num_speakers=num_speakers)
+      turns = self.diarizer_backend(
+          _stage_audio(self.diarizer_backend), num_speakers=num_speakers
+      )
 
     # Stage 3: Word-Speaker Alignment
     # Use unsmoothed raw probabilities when exact forced-aligned word
@@ -230,6 +306,8 @@ class DiarizersPipeline:
         if precomputed_turns is None
         else None
     )
+    if dur_sec is None and shared_wav is not None:
+      dur_sec = float(len(shared_wav)) / 16000.0
 
     if used_forced_aligner and _is_valid_probs(raw_probs):
       stage3_probs = raw_probs
@@ -240,13 +318,20 @@ class DiarizersPipeline:
     else:
       stage3_probs = None
 
-    spk_to_col: Optional[dict] = None
+    spk_to_col: Dict[str, int] = {}
+    word_confs: Optional[List[Dict[str, Any]]] = None
     if stage3_probs is not None:
       acoustic_spks, spk_to_col = alignment.assign_speakers_from_probs_with_map(
           words,
           stage3_probs,
           frame_dt=frame_dt,
           normalize_speaker_ids=True,
+      )
+      word_confs = alignment.compute_word_speaker_confidence(
+          words,
+          stage3_probs,
+          frame_dt=frame_dt,
+          speaker_to_col=spk_to_col,
       )
     else:
       acoustic_spks = alignment.assign_speakers(
@@ -280,16 +365,32 @@ class DiarizersPipeline:
     if len(final_spks) != len(words):
       final_spks = acoustic_spks
 
-    diarized_words = [
-        types.DiarizedWord(
-            word=w.word,
-            start=w.start,
-            end=w.end,
-            acoustic_speaker=a_spk,
-            speaker=f_spk,
-        )
-        for w, a_spk, f_spk in zip(words, acoustic_spks, final_spks)
-    ]
+    diarized_words: List[types.DiarizedWord] = []
+    for idx, (w, a_spk, f_spk) in enumerate(
+        zip(words, acoustic_spks, final_spks)
+    ):
+      c_info = word_confs[idx] if word_confs is not None else None
+      diarized_words.append(
+          types.DiarizedWord(
+              word=w.word,
+              start=w.start,
+              end=w.end,
+              acoustic_speaker=a_spk,
+              speaker=f_spk,
+              display_word=w.display_word,
+              acoustic_confidence=(
+                  c_info["confidence"] if c_info is not None else None
+              ),
+              second_best_speaker=(
+                  c_info["second_best_speaker"] if c_info is not None else None
+              ),
+              second_best_confidence=(
+                  c_info["second_best_confidence"]
+                  if c_info is not None
+                  else None
+              ),
+          )
+      )
 
     before_llm_str = alignment.create_diarized_text(
         word_strs,
@@ -320,6 +421,7 @@ class DiarizersPipeline:
         word_timestamps_source=(
             "qwen3_forced_aligner" if used_forced_aligner else "asr"
         ),
+        language=detected_lang,
     )
 
 

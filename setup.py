@@ -1,4 +1,4 @@
-"""Package setup for diarizers v1.3.0."""
+"""Package setup for diarizers v1.4.0."""
 
 from setuptools import find_packages
 from setuptools import setup
@@ -17,23 +17,36 @@ INSTALL_REQUIRES = [
 ]
 
 EXTRAS_REQUIRE = {
+    "fast-asr": [
+        "faster-whisper>=1.1.0",
+    ],
     "align": [
         "qwen-asr>=0.0.6",
     ],
+    "audio": [
+        "scikit-learn>=1.2.0",
+        "av>=12.0.0",
+    ],
     "llm": [
         "llama-cpp-python>=0.2.80",
+    ],
+    "gpu-quant": [
+        "bitsandbytes>=0.43.0",
+        "accelerate>=0.30.0",
+    ],
+    "train": [
         "transformers>=5.0.0",
         "peft>=0.10.0",
         "trl>=0.8.0",
         "datasets>=2.16.0",
-    ],
-    "audio": [
-        "scikit-learn>=1.2.0",
+        "accelerate>=0.30.0",
     ],
     "all": [
+        "faster-whisper>=1.1.0",
         "qwen-asr>=0.0.6",
         "llama-cpp-python>=0.2.80",
         "scikit-learn>=1.2.0",
+        "av>=12.0.0",
     ],
     "dev": [
         "pytest>=7.0.0",
@@ -47,7 +60,7 @@ EXTRAS_REQUIRE = {
 
 setup(
     name="diarizers",
-    version="1.3.0",
+    version="1.4.0",
     description=(
         "Unified Open-Source ASR, Forced Alignment, Speaker Diarization, "
         "and DiarizationLM Post-Processing Pipeline"
@@ -56,7 +69,8 @@ setup(
     long_description_content_type="text/markdown",
     keywords=(
         "speech recognition, speaker diarization, forced alignment, "
-        "diarizationlm, der, jer, wder, whisper, qwen3, gemma"
+        "diarizationlm, der, jer, wder, whisper, faster-whisper, whisperx, "
+        "pyannote, qwen3, gemma"
     ),
     license="Apache-2.0",
     author="Kamil Akesbi, Quan Wang, Sanchit Gandhi",

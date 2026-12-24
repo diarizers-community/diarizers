@@ -7,6 +7,7 @@ import os
 import sys
 from typing import List, Optional
 
+from diarizers import adapters
 from diarizers import configs
 from diarizers import dataprep
 from diarizers import evaluation
@@ -14,6 +15,7 @@ from diarizers import export
 from diarizers import llm
 from diarizers import pipeline
 from diarizers import train
+from diarizers import types
 
 _PRESET_MAP = {
     "telephony": configs.FISHER_TELEPHONY_PRESET,
@@ -165,6 +167,8 @@ def _cmd_infer(args: argparse.Namespace) -> None:
         backend=args.llm_backend,
         prompt_config=configs.PromptConfig(use_locality_gate=use_lg),
         device=args.device,
+        quantization=getattr(args, "llm_quantization", None),
+        n_gpu_layers=getattr(args, "llm_gpu_layers", None),
     )
     refined = refiner.refine_json_dict(data)
     if args.output_json:
@@ -194,25 +198,39 @@ def _cmd_infer(args: argparse.Namespace) -> None:
   llm_model = _resolve_cli_llm_model(
       args.llm_model, profile_arg, for_audio=True
   )
+  raw_lang = getattr(args, "language", None)
+  eff_lang = (
+      None
+      if raw_lang is None or str(raw_lang).strip().lower() in ("", "auto")
+      else str(raw_lang)
+  )
   pipe_kwargs = {
       "asr_model": args.asr_model or prof.asr_model,
+      "asr_backend": getattr(args, "asr_backend", "auto"),
       "diarizer_preset": preset,
       "segmentation_model": args.segmentation_model,
       "llm_model_or_path": llm_model,
       "llm_gguf_filename": args.gguf_file,
       "llm_backend": args.llm_backend,
+      "llm_quantization": getattr(args, "llm_quantization", None),
+      "llm_n_gpu_layers": getattr(args, "llm_gpu_layers", None),
       "device": args.device,
       "use_locality_gate": use_lg,
       "profile": prof.name,
       "word_aligner_backend": getattr(args, "word_aligner_backend", "auto"),
-      "language": getattr(args, "language", "en"),
+      "language": eff_lang,
   }
   word_aligner_arg = getattr(args, "word_aligner", None)
   if word_aligner_arg is not None:
     pipe_kwargs["word_aligner"] = word_aligner_arg
   pipe = pipeline.DiarizersPipeline.from_pretrained(**pipe_kwargs)
   transcript = pipe(args.audio, num_speakers=args.num_speakers)
-  print(transcript.to_text(use_llm_speaker=True))
+  keep_punct = not bool(getattr(args, "no_punctuation", False))
+  print(
+      transcript.to_text(
+          use_llm_speaker=True, preserve_punctuation=keep_punct
+      )
+  )
   if args.output_json:
     os.makedirs(
         os.path.dirname(os.path.abspath(args.output_json)), exist_ok=True
@@ -235,13 +253,132 @@ def _cmd_infer(args: argparse.Namespace) -> None:
         os.path.dirname(os.path.abspath(args.output_srt)), exist_ok=True
     )
     with open(args.output_srt, "w", encoding="utf-8") as f:
-      f.write(transcript.to_srt() + "\n")
+      f.write(transcript.to_srt(preserve_punctuation=keep_punct) + "\n")
   if args.output_vtt:
     os.makedirs(
         os.path.dirname(os.path.abspath(args.output_vtt)), exist_ok=True
     )
     with open(args.output_vtt, "w", encoding="utf-8") as f:
-      f.write(transcript.to_vtt() + "\n")
+      f.write(transcript.to_vtt(preserve_punctuation=keep_punct) + "\n")
+
+
+def _cmd_refine(args: argparse.Namespace) -> None:
+  """Refines WhisperX JSON or RTTM + transcript JSON with DiarizationLM."""
+  use_lg = not bool(getattr(args, "no_locality_gate", False))
+  llm_model = _resolve_cli_llm_model(
+      args.llm_model, args.profile, for_audio=True
+  )
+  refiner = llm.DiarizationLMRefiner(
+      model_path_or_repo=llm_model,
+      gguf_filename=args.gguf_file,
+      backend=args.llm_backend,
+      prompt_config=configs.PromptConfig(use_locality_gate=use_lg),
+      device=args.device,
+      quantization=getattr(args, "llm_quantization", None),
+      n_gpu_layers=getattr(args, "llm_gpu_layers", None),
+  )
+
+  if args.whisperx_json:
+    with open(args.whisperx_json, "r", encoding="utf-8") as f:
+      wx_data = json.load(f)
+    refined_wx = adapters.refine_whisperx(
+        wx_data,
+        refiner=refiner,
+        use_locality_gate=use_lg,
+        speaker_prefix_style=args.speaker_style,
+        split_segments_on_speaker_change=bool(args.split_segments),
+    )
+    if args.output_json:
+      os.makedirs(
+          os.path.dirname(os.path.abspath(args.output_json)), exist_ok=True
+      )
+      with open(args.output_json, "w", encoding="utf-8") as f:
+        json.dump(refined_wx, f, indent=2, ensure_ascii=False)
+    if args.output_rttm or args.output_srt or args.output_vtt:
+      raw_rec_id = (
+          args.recording_id
+          or os.path.splitext(os.path.basename(args.whisperx_json))[0]
+          or "whisperx"
+      )
+      rec_id = types._sanitize_rttm_token(raw_rec_id, "whisperx")
+      keep_punct = not bool(getattr(args, "no_punctuation", False))
+      wx_transcript = adapters.whisperx_to_diarized_transcript(
+          refined_wx, utterance_id=rec_id
+      )
+      if args.output_rttm:
+        os.makedirs(
+            os.path.dirname(os.path.abspath(args.output_rttm)), exist_ok=True
+        )
+        with open(args.output_rttm, "w", encoding="utf-8") as f:
+          f.write(wx_transcript.to_rttm(mode="words") + "\n")
+      if args.output_srt:
+        os.makedirs(
+            os.path.dirname(os.path.abspath(args.output_srt)), exist_ok=True
+        )
+        with open(args.output_srt, "w", encoding="utf-8") as f:
+          f.write(
+              wx_transcript.to_srt(preserve_punctuation=keep_punct) + "\n"
+          )
+      if args.output_vtt:
+        os.makedirs(
+            os.path.dirname(os.path.abspath(args.output_vtt)), exist_ok=True
+        )
+        with open(args.output_vtt, "w", encoding="utf-8") as f:
+          f.write(
+              wx_transcript.to_vtt(preserve_punctuation=keep_punct) + "\n"
+          )
+    meta = refined_wx.get("diarizers_meta", {})
+    print(
+        f"Refined WhisperX JSON: {meta.get('relabeled_words', 0)}/"
+        f"{meta.get('total_words', 0)} words relabeled."
+    )
+    return
+
+  if args.rttm and args.transcript_json:
+    with open(args.transcript_json, "r", encoding="utf-8") as f:
+      tr_data = json.load(f)
+    transcript = adapters.refine_rttm(
+        args.rttm,
+        tr_data,
+        refiner=refiner,
+        use_locality_gate=use_lg,
+        recording_id=args.recording_id or None,
+    )
+    keep_punct = not bool(getattr(args, "no_punctuation", False))
+    print(
+        transcript.to_text(
+            use_llm_speaker=True, preserve_punctuation=keep_punct
+        )
+    )
+    if args.output_json:
+      os.makedirs(
+          os.path.dirname(os.path.abspath(args.output_json)), exist_ok=True
+      )
+      with open(args.output_json, "w", encoding="utf-8") as f:
+        f.write(transcript.to_json())
+    if args.output_rttm:
+      os.makedirs(
+          os.path.dirname(os.path.abspath(args.output_rttm)), exist_ok=True
+      )
+      with open(args.output_rttm, "w", encoding="utf-8") as f:
+        f.write(transcript.to_rttm(mode="words") + "\n")
+    if args.output_srt:
+      os.makedirs(
+          os.path.dirname(os.path.abspath(args.output_srt)), exist_ok=True
+      )
+      with open(args.output_srt, "w", encoding="utf-8") as f:
+        f.write(transcript.to_srt(preserve_punctuation=keep_punct) + "\n")
+    if args.output_vtt:
+      os.makedirs(
+          os.path.dirname(os.path.abspath(args.output_vtt)), exist_ok=True
+      )
+      with open(args.output_vtt, "w", encoding="utf-8") as f:
+        f.write(transcript.to_vtt(preserve_punctuation=keep_punct) + "\n")
+    return
+
+  raise ValueError(
+      "Provide --whisperx-json OR both --rttm and --transcript-json."
+  )
 
 
 def _cmd_train(args: argparse.Namespace) -> None:
@@ -511,6 +648,14 @@ def main(argv: Optional[List[str]] = None) -> None:
         default="openai/whisper-large-v3-turbo",
     )
     p_inf.add_argument(
+        "--asr_backend",
+        "--asr-backend",
+        dest="asr_backend",
+        default="auto",
+        choices=["auto", "transformers", "faster-whisper"],
+        help="ASR backend engine (auto prefers faster-whisper if installed)",
+    )
+    p_inf.add_argument(
         "--word_aligner",
         "--word-aligner",
         dest="word_aligner",
@@ -531,8 +676,18 @@ def main(argv: Optional[List[str]] = None) -> None:
     )
     p_inf.add_argument(
         "--language",
-        default="en",
-        help="Spoken language code for ASR and forced alignment (default: en)",
+        default="auto",
+        help=(
+            "Spoken language code for ASR and forced alignment "
+            "(default: auto-detect; e.g. en, zh, ja, es)"
+        ),
+    )
+    p_inf.add_argument(
+        "--no_punctuation",
+        "--no-punctuation",
+        dest="no_punctuation",
+        action="store_true",
+        help="Emit lowercase normalized transcript without punctuation",
     )
     p_inf.add_argument(
         "--rttm_mode",
@@ -574,6 +729,22 @@ def main(argv: Optional[List[str]] = None) -> None:
         help="LLM inference backend",
     )
     p_inf.add_argument(
+        "--llm_quantization",
+        "--llm-quantization",
+        dest="llm_quantization",
+        default=None,
+        choices=["4bit", "8bit"],
+        help="Optional HF bitsandbytes quantization on GPU (4bit or 8bit)",
+    )
+    p_inf.add_argument(
+        "--llm_gpu_layers",
+        "--llm-gpu-layers",
+        dest="llm_gpu_layers",
+        type=int,
+        default=None,
+        help="Optional llama.cpp GPU layer offload (-1 = all layers on GPU)",
+    )
+    p_inf.add_argument(
         "--num_speakers",
         "--num-speakers",
         dest="num_speakers",
@@ -589,6 +760,112 @@ def main(argv: Optional[List[str]] = None) -> None:
     )
     p_inf.add_argument("--device", default="cpu")
     p_inf.set_defaults(func=_cmd_infer)
+
+  p_ref = sub.add_parser(
+      "refine",
+      help="Refine WhisperX JSON or RTTM + transcript JSON with DiarizationLM",
+  )
+  p_ref.add_argument(
+      "--whisperx_json",
+      "--whisperx-json",
+      dest="whisperx_json",
+      default="",
+      help="Input WhisperX output JSON file",
+  )
+  p_ref.add_argument(
+      "--rttm",
+      default="",
+      help="Input RTTM file (pair with --transcript-json)",
+  )
+  p_ref.add_argument(
+      "--transcript_json",
+      "--transcript-json",
+      dest="transcript_json",
+      default="",
+      help="Input transcript/words JSON (WhisperX, word list, or turn list)",
+  )
+  p_ref.add_argument(
+      "--recording_id",
+      "--recording-id",
+      dest="recording_id",
+      default="",
+      help="Optional recording ID inside a multi-recording RTTM",
+  )
+  p_ref.add_argument(
+      "--output_json", "--output-json", dest="output_json", default=""
+  )
+  p_ref.add_argument(
+      "--output_rttm", "--output-rttm", dest="output_rttm", default=""
+  )
+  p_ref.add_argument(
+      "--output_srt", "--output-srt", dest="output_srt", default=""
+  )
+  p_ref.add_argument(
+      "--output_vtt", "--output-vtt", dest="output_vtt", default=""
+  )
+  p_ref.add_argument(
+      "--profile",
+      default="best-quality",
+      choices=sorted(configs.PIPELINE_PROFILE_ALIASES.keys()),
+      help="Pipeline profile supplying default DiarizationLM checkpoint",
+  )
+  p_ref.add_argument(
+      "--llm_model", "--llm-model", dest="llm_model", default=None
+  )
+  p_ref.add_argument(
+      "--gguf_file", "--gguf-file", dest="gguf_file", default=None
+  )
+  p_ref.add_argument(
+      "--llm_backend",
+      "--llm-backend",
+      dest="llm_backend",
+      default="auto",
+      choices=["auto", "gguf", "transformers"],
+  )
+  p_ref.add_argument(
+      "--llm_quantization",
+      "--llm-quantization",
+      dest="llm_quantization",
+      default=None,
+      choices=["4bit", "8bit"],
+  )
+  p_ref.add_argument(
+      "--llm_gpu_layers",
+      "--llm-gpu-layers",
+      dest="llm_gpu_layers",
+      type=int,
+      default=None,
+  )
+  p_ref.add_argument(
+      "--speaker_style",
+      "--speaker-style",
+      dest="speaker_style",
+      default="preserve",
+      choices=["preserve", "numeric"],
+      help="Speaker label format for refined WhisperX JSON",
+  )
+  p_ref.add_argument(
+      "--split_segments",
+      "--split-segments",
+      dest="split_segments",
+      action="store_true",
+      help="Split WhisperX segments when refined speaker changes mid-segment",
+  )
+  p_ref.add_argument(
+      "--no_locality_gate",
+      "--no-locality-gate",
+      dest="no_locality_gate",
+      action="store_true",
+  )
+  p_ref.add_argument(
+      "--no_punctuation",
+      "--no-punctuation",
+      dest="no_punctuation",
+      action="store_true",
+      help="Emit lowercase normalized transcript without punctuation",
+  )
+  p_ref.add_argument("--device", default="cpu")
+  p_ref.set_defaults(func=_cmd_refine)
 
   p_train = sub.add_parser("train", help="Fine-tune DiarizationLM with LoRA")
   p_train.add_argument(

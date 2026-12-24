@@ -8,6 +8,7 @@ import os
 from diarizers import configs
 from diarizers import llm
 from diarizers import pipeline
+from diarizers import types
 
 
 _PRESET_MAP = {
@@ -77,6 +78,14 @@ def main() -> None:
       help="Open-source Whisper ASR model ID or path.",
   )
   parser.add_argument(
+      "--asr_backend",
+      "--asr-backend",
+      dest="asr_backend",
+      default="auto",
+      choices=["auto", "transformers", "faster-whisper"],
+      help="ASR engine ('auto', 'transformers', or 'faster-whisper').",
+  )
+  parser.add_argument(
       "--word_aligner",
       "--word-aligner",
       dest="word_aligner",
@@ -96,8 +105,15 @@ def main() -> None:
   )
   parser.add_argument(
       "--language",
-      default="en",
-      help="Spoken language code for ASR and forced alignment.",
+      default="auto",
+      help="Spoken language code for ASR and forced alignment (default: auto).",
+  )
+  parser.add_argument(
+      "--no_punctuation",
+      "--no-punctuation",
+      dest="no_punctuation",
+      action="store_true",
+      help="Emit lowercase normalized transcript without punctuation.",
   )
   parser.add_argument(
       "--rttm_mode",
@@ -138,6 +154,22 @@ def main() -> None:
       choices=["auto", "gguf", "transformers"],
       help="LLM inference backend.",
   )
+  parser.add_argument(
+      "--llm_quantization",
+      "--llm-quantization",
+      dest="llm_quantization",
+      default=None,
+      choices=["4bit", "8bit"],
+      help="Optional HF bitsandbytes quantization on GPU (4bit or 8bit).",
+  )
+  parser.add_argument(
+      "--llm_gpu_layers",
+      "--llm-gpu-layers",
+      dest="llm_gpu_layers",
+      type=int,
+      default=None,
+      help="Optional llama.cpp GPU offload layer count (-1 for all layers).",
+  )
   parser.add_argument("--num_speakers", type=int, default=None)
   parser.add_argument(
       "--no_locality_gate",
@@ -171,6 +203,8 @@ def main() -> None:
         backend=args.llm_backend,
         prompt_config=configs.PromptConfig(use_locality_gate=use_lg),
         device=args.device,
+        quantization=args.llm_quantization,
+        n_gpu_layers=args.llm_gpu_layers,
     )
     out_data = refiner.refine_json_dict(data)
     if args.output_json:
@@ -203,27 +237,42 @@ def main() -> None:
     )
   else:
     llm_model = prof.llm_model_or_path
+  eff_lang = (
+      None
+      if not args.language or str(args.language).strip().lower() == "auto"
+      else str(args.language)
+  )
   pipe_kwargs = {
       "asr_model": args.asr_model or prof.asr_model,
+      "asr_backend": args.asr_backend,
       "diarizer_preset": preset,
       "segmentation_model": args.segmentation_model,
       "llm_model_or_path": llm_model,
       "llm_gguf_filename": args.gguf_file,
       "llm_backend": args.llm_backend,
+      "llm_quantization": args.llm_quantization,
+      "llm_n_gpu_layers": args.llm_gpu_layers,
       "device": args.device,
       "use_locality_gate": use_lg,
       "profile": prof.name,
       "word_aligner_backend": args.word_aligner_backend,
-      "language": args.language,
+      "language": eff_lang,
   }
   if args.word_aligner is not None:
     pipe_kwargs["word_aligner"] = args.word_aligner
   pipe = pipeline.DiarizersPipeline.from_pretrained(**pipe_kwargs)
-  utt_id = os.path.splitext(os.path.basename(args.audio))[0]
+  utt_id = types._sanitize_rttm_token(
+      os.path.splitext(os.path.basename(args.audio))[0], "audio"
+  )
   transcript = pipe(
       args.audio, utterance_id=utt_id, num_speakers=args.num_speakers
   )
-  print(transcript.to_text(use_llm_speaker=True))
+  keep_punct = not args.no_punctuation
+  print(
+      transcript.to_text(
+          use_llm_speaker=True, preserve_punctuation=keep_punct
+      )
+  )
 
   if args.output_json:
     os.makedirs(
@@ -248,13 +297,13 @@ def main() -> None:
         os.path.dirname(os.path.abspath(args.output_srt)), exist_ok=True
     )
     with open(args.output_srt, "w", encoding="utf-8") as f:
-      f.write(transcript.to_srt() + "\n")
+      f.write(transcript.to_srt(preserve_punctuation=keep_punct) + "\n")
   if args.output_vtt:
     os.makedirs(
         os.path.dirname(os.path.abspath(args.output_vtt)), exist_ok=True
     )
     with open(args.output_vtt, "w", encoding="utf-8") as f:
-      f.write(transcript.to_vtt() + "\n")
+      f.write(transcript.to_vtt(preserve_punctuation=keep_punct) + "\n")
 
 
 if __name__ == "__main__":

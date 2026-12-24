@@ -13,6 +13,24 @@ from diarizers import configs
 from diarizers import types
 
 PUNCTUATIONS = [",", ".", "_", "?", "!", "-", '"', "'"]
+CJK_PUNCTUATIONS = [
+    "\u3002", "\uff0c", "\uff01", "\uff1f", "\u3001", "\uff1b", "\uff1a",
+    "\uff08", "\uff09", "\u3010", "\u3011", "\u300a", "\u300b", "\u300c",
+    "\u300d", "\u300e", "\u300f", "\u3000", "\u30fb", "\u30a0",
+]
+
+_OPENING_PUNCT_CATS = ("Ps", "Pi")
+_OPENING_NON_QUOTE_CHARS = frozenset("([{\u00bf\u00a1")
+_OPENING_ASCII_CHARS = set("([{\"'¿¡")
+_LEADING_APOS_RE = re.compile(
+    r"^'(?:\d{2}s?|tis|twas|em|cause|til|bout|round)(?![a-zA-Z0-9])",
+    re.IGNORECASE,
+)
+_DISPLAY_STRIP_EDGES = (
+    "()[]{}:;\u201c\u201d\u2018\u2019\u2026\u00ab\u00bb"
+    "\u00bf\u00a1\u061f\u060c\u061b\u2014\u2013"
+)
+_SPACED_INFIX_PUNCT = frozenset({"\u2014", "\u2013", "&", "/"})
 
 _THOUGHT_BLOCK_RE = re.compile(r"(?s)<\|channel>thought.*?<channel\|>\s*")
 _XML_THOUGHT_RE = re.compile(r"(?s)<thought>.*?</thought>\s*")
@@ -24,7 +42,7 @@ _CTRL_TOKEN_RE = re.compile(
 
 def is_non_space_script_char(ch: str) -> bool:
   """Returns whether a character belongs to a CJK or SEA non-space script."""
-  if not ch:
+  if not ch or unicodedata.category(ch).startswith("P"):
     return False
   cp = ord(ch)
   return (
@@ -63,13 +81,18 @@ def tokenize_multilingual_text(text: str) -> List[str]:
         buf.clear()
       continue
     cat = unicodedata.category(ch)
-    if is_non_space_script_char(ch):
+    if cat.startswith("M"):
+      if buf:
+        buf.append(ch)
+      elif tokens:
+        tokens[-1] += ch
+      else:
+        buf.append(ch)
+    elif is_non_space_script_char(ch):
       if buf:
         tokens.append("".join(buf))
         buf.clear()
       tokens.append(ch)
-    elif cat.startswith("M") and tokens and not buf:
-      tokens[-1] += ch
     else:
       buf.append(ch)
   if buf:
@@ -89,6 +112,255 @@ def _count_speaker_runs(spks: Sequence[Union[str, int]]) -> int:
   return runs
 
 
+def _is_punct_only(text: str) -> bool:
+  """Returns True when every character in ``text`` is Unicode punctuation."""
+  return bool(text) and all(
+      unicodedata.category(ch).startswith("P")
+      or ch in PUNCTUATIONS
+      or ch in CJK_PUNCTUATIONS
+      for ch in text
+  )
+
+
+def _is_opening_punct_char(ch: str) -> bool:
+  """Returns True when ``ch`` is an opening bracket or non-ASCII open quote."""
+  return bool(ch) and (
+      unicodedata.category(ch) in _OPENING_PUNCT_CATS
+      or ch in _OPENING_NON_QUOTE_CHARS
+  )
+
+
+def _is_opening_punct(text: str) -> bool:
+  """Returns True when ``text`` starts with an opening quote or bracket."""
+  if not text:
+    return False
+  ch = text[0]
+  return unicodedata.category(ch) in _OPENING_PUNCT_CATS or (
+      ch in _OPENING_ASCII_CHARS
+  )
+
+
+def _normalize_single_token(token: str) -> str:
+  """Normalizes one word/character token while preserving non-space scripts."""
+  new_word = token.lower().strip()
+  if not new_word or _is_punct_only(new_word):
+    return ""
+  for punc in PUNCTUATIONS:
+    replaced = new_word.replace(punc, "")
+    if len(replaced.split()) == 1:
+      new_word = replaced
+  for punc in CJK_PUNCTUATIONS:
+    if punc in new_word:
+      new_word = new_word.replace(punc, "")
+  new_word = new_word.strip(_DISPLAY_STRIP_EDGES)
+  if not new_word or _is_punct_only(new_word):
+    return ""
+  return new_word
+
+
+class _PunctuationBuffer:
+  """Tracks opening/closing quotes, brackets, and spaced infix punctuation."""
+
+  def __init__(self) -> None:
+    self.pending_prefix: str = ""
+    self._open_ascii_quotes: Dict[str, bool] = {'"': False, "'": False}
+
+  def feed(
+      self,
+      p_str: str,
+      has_prev: bool,
+      spaced: bool = True,
+  ) -> Optional[str]:
+    """Feeds standalone punct; returns suffix for previous word or None."""
+    if not p_str:
+      return None
+    if spaced and p_str in _SPACED_INFIX_PUNCT:
+      if has_prev:
+        return " " + p_str
+      self.pending_prefix += p_str + " "
+      return None
+
+    closing_parts: List[str] = []
+    opening_parts: List[str] = []
+    in_opening = False
+    n = len(p_str)
+    for idx, ch in enumerate(p_str):
+      if ch in self._open_ascii_quotes:
+        prev_is_close = idx > 0 and (
+            unicodedata.category(p_str[idx - 1]) in ("Pe", "Pf")
+            or p_str[idx - 1] in ".!?"
+        )
+        next_is_trail = (
+            idx + 1 < n
+            and not _is_opening_punct_char(p_str[idx + 1])
+            and p_str[idx + 1] not in self._open_ascii_quotes
+        )
+        if self._open_ascii_quotes[ch]:
+          is_opening_ch = False
+          self._open_ascii_quotes[ch] = False
+        elif prev_is_close or next_is_trail:
+          # Unmatched closing ASCII quote paired with punct (e.g. '",', ')"').
+          is_opening_ch = False
+        else:
+          is_opening_ch = True
+          self._open_ascii_quotes[ch] = True
+      else:
+        is_opening_ch = _is_opening_punct_char(ch)
+
+      if not in_opening and not is_opening_ch:
+        closing_parts.append(ch)
+      else:
+        in_opening = True
+        opening_parts.append(ch)
+
+    if opening_parts:
+      self.pending_prefix += "".join(opening_parts)
+    if closing_parts:
+      closing_str = "".join(closing_parts)
+      if has_prev:
+        return closing_str
+      self.pending_prefix = closing_str + self.pending_prefix
+    return None
+
+  def consume_prefix(self) -> str:
+    """Returns and clears any buffered opening punctuation prefix."""
+    prefix = self.pending_prefix
+    self.pending_prefix = ""
+    return prefix
+
+  def observe_token(self, token: str) -> None:
+    """Updates inline ASCII quote parity from a non-punctuation token."""
+    if not token or ('"' not in token and "'" not in token):
+      return
+    for piece in token.split():
+      if '"' not in piece and "'" not in piece:
+        continue
+      first_alnum = next(
+          (i for i, ch in enumerate(piece) if ch.isalnum()), len(piece)
+      )
+      last_alnum = next(
+          (i for i in range(len(piece) - 1, -1, -1) if piece[i].isalnum()), -1
+      )
+      if last_alnum == -1:
+        for q in self._open_ascii_quotes:
+          if piece.count(q) % 2 == 1:
+            self._open_ascii_quotes[q] = not self._open_ascii_quotes[q]
+        continue
+      for i, ch in enumerate(piece):
+        if ch not in self._open_ascii_quotes:
+          continue
+        if i < first_alnum:
+          if ch == "'" and _LEADING_APOS_RE.match(piece[i:]):
+            continue
+          self._open_ascii_quotes[ch] = True
+        elif i > last_alnum:
+          self._open_ascii_quotes[ch] = False
+
+
+def tokenize_with_display(
+    text: str,
+    split_hyphens: bool = False,
+) -> List[Tuple[str, str]]:
+  """Tokenizes multilingual text into ``(normalized_word, display_word)``.
+
+  Matches ``normalize_text`` on standard ASCII punctuation while dropping
+  standalone punctuation tokens, stripping surrounding Unicode brackets,
+  quotes, and inverted punctuation (e.g., ``()[]{}:;¿¡``) from normalized
+  words, splitting CJK/SEA non-space scripts into character units, and
+  attaching punctuation naturally onto adjacent ``display_word`` entries.
+  """
+  if not text or not text.strip():
+    return []
+  raw = re.sub(r"(?<=\w)-(?=\w)", " ", text) if split_hyphens else text
+  # Split on whitespace first, then segment any non-space script runs inside
+  # each whitespace-delimited piece so punctuation stays glued naturally.
+  pairs: List[Tuple[str, str]] = []
+  pbuf = _PunctuationBuffer()
+
+  def _attach_punct(p_str: str, spaced: bool = True) -> None:
+    suffix = pbuf.feed(p_str, has_prev=bool(pairs), spaced=spaced)
+    if suffix is not None and pairs:
+      p_norm, p_disp = pairs[-1]
+      pairs[-1] = (p_norm, p_disp + suffix)
+
+  for piece in raw.split():
+    has_non_space = any(
+        is_non_space_script_char(ch)
+        and not unicodedata.category(ch).startswith("M")
+        for ch in piece
+    )
+    if not has_non_space:
+      norm = _normalize_single_token(piece)
+      if not norm:
+        _attach_punct(piece, spaced=True)
+        continue
+      prefix = pbuf.consume_prefix()
+      pbuf.observe_token(piece)
+      disp = prefix + piece if prefix else piece
+      pairs.append((norm, disp))
+      continue
+
+    # Piece contains CJK/SEA characters (possibly mixed with Latin/punct).
+    buf: List[str] = []
+
+    def _flush_latin_buf() -> None:
+      if not buf:
+        return
+      seg = "".join(buf)
+      buf.clear()
+      norm_s = _normalize_single_token(seg)
+      if not norm_s:
+        _attach_punct(seg, spaced=False)
+        return
+      prefix_s = pbuf.consume_prefix()
+      pbuf.observe_token(seg)
+      disp_s = prefix_s + seg if prefix_s else seg
+      pairs.append((norm_s, disp_s))
+
+    for ch in piece:
+      cat = unicodedata.category(ch)
+      if cat.startswith("M"):
+        if buf:
+          buf.append(ch)
+        elif pairs:
+          p_norm, p_disp = pairs[-1]
+          pairs[-1] = (p_norm + ch, p_disp + ch)
+        else:
+          pbuf.pending_prefix += ch
+      elif is_non_space_script_char(ch):
+        _flush_latin_buf()
+        prefix_c = pbuf.consume_prefix()
+        disp_c = prefix_c + ch if prefix_c else ch
+        pairs.append((ch.lower(), disp_c))
+      elif cat.startswith("P") or ch in CJK_PUNCTUATIONS:
+        if buf:
+          is_open_delim = _is_opening_punct_char(ch) or (
+              ch == '"'
+              and (buf.count('"') % 2 == 1) == pbuf._open_ascii_quotes['"']
+          )
+          # Keep ASCII apostrophe/hyphen/closing punct inside Latin buffer
+          # unless it is CJK/non-ASCII punct or an opening delimiter.
+          if ch in CJK_PUNCTUATIONS or ord(ch) > 127 or is_open_delim:
+            _flush_latin_buf()
+            _attach_punct(ch, spaced=False)
+          else:
+            buf.append(ch)
+        else:
+          _attach_punct(ch, spaced=False)
+      else:
+        buf.append(ch)
+    _flush_latin_buf()
+
+  leftover = pbuf.consume_prefix()
+  if leftover and pairs:
+    p_norm, p_disp = pairs[-1]
+    pairs[-1] = (p_norm, p_disp + leftover)
+  return pairs
+
+
+join_display_words = types.join_display_words
+
+
 def normalize_text(text: str) -> str:
   """Normalizes text to lowercase and strips standard punctuation."""
   text_lower = text.lower().strip()
@@ -100,6 +372,9 @@ def normalize_text(text: str) -> str:
       replaced = new_word.replace(punc, "")
       if len(replaced.split()) == 1:
         new_word = replaced
+    for punc in CJK_PUNCTUATIONS:
+      if punc in new_word:
+        new_word = new_word.replace(punc, "")
     if new_word:
       new_words.append(new_word)
   return " ".join(new_words)
@@ -130,7 +405,11 @@ def _extract_word_bounds(
     s = float(ts[0]) if ts[0] is not None else 0.0
     e = float(ts[1]) if len(ts) > 1 and ts[1] is not None else s + 0.1
     return s, e
-  return float(item.get("start", 0.0)), float(item.get("end", 0.0))
+  raw_s = item.get("start")
+  raw_e = item.get("end")
+  s = float(raw_s) if raw_s is not None else 0.0
+  e = float(raw_e) if raw_e is not None else s
+  return s, e
 
 
 def _extract_turn_bounds(
@@ -138,19 +417,24 @@ def _extract_turn_bounds(
 ) -> Tuple[float, float, str]:
   """Extracts (start, end, speaker) from a SpeakerTurn or dict."""
   if isinstance(item, types.SpeakerTurn):
-    return float(item.start), float(item.end), str(item.speaker)
+    spk_s = str(item.speaker).strip()
+    return float(item.start), float(item.end), spk_s or "1"
   if "segment" in item and isinstance(item["segment"], dict):
     seg = item["segment"]
-    return (
-        float(seg.get("start", 0.0)),
-        float(seg.get("end", 0.0)),
-        str(item.get("speaker", "1")),
-    )
-  return (
-      float(item.get("start", 0.0)),
-      float(item.get("end", 0.0)),
-      str(item.get("speaker", "1")),
-  )
+    raw_spk = item.get("speaker")
+    spk_s = str(raw_spk).strip() if raw_spk is not None else ""
+    raw_s = seg.get("start")
+    raw_e = seg.get("end")
+    s = float(raw_s) if raw_s is not None else 0.0
+    e = float(raw_e) if raw_e is not None else s
+    return s, e, spk_s or "1"
+  raw_spk = item.get("speaker")
+  spk_s = str(raw_spk).strip() if raw_spk is not None else ""
+  raw_s = item.get("start")
+  raw_e = item.get("end")
+  s = float(raw_s) if raw_s is not None else 0.0
+  e = float(raw_e) if raw_e is not None else s
+  return s, e, spk_s or "1"
 
 
 def assign_speakers(
@@ -269,6 +553,115 @@ def assign_speakers_from_probs(
       min_active_prob=min_active_prob,
   )
   return spks
+
+
+def build_col_to_speaker_map(
+    num_cols: int,
+    speaker_to_col: Optional[Dict[str, int]] = None,
+) -> Dict[int, str]:
+  """Builds a collision-free column-index -> speaker-label mapping."""
+  n_k = max(0, int(num_cols))
+  if not speaker_to_col:
+    return {k: str(k + 1) for k in range(n_k)}
+  col_to_spk: Dict[int, str] = {}
+  for spk_lbl, col_idx in speaker_to_col.items():
+    c_i = int(col_idx)
+    if 0 <= c_i < n_k and c_i not in col_to_spk:
+      col_to_spk[c_i] = str(spk_lbl)
+  used_labels = set(col_to_spk.values())
+  next_id = (
+      max((int(lbl) for lbl in used_labels if lbl.isdigit()), default=0) + 1
+  )
+  for c_i in range(n_k):
+    if c_i not in col_to_spk:
+      while str(next_id) in used_labels:
+        next_id += 1
+      col_to_spk[c_i] = str(next_id)
+      used_labels.add(str(next_id))
+      next_id += 1
+  return col_to_spk
+
+
+def compute_word_speaker_confidence(
+    asr_words: Sequence[Union[types.WordSegment, Dict[str, Any]]],
+    frame_probs: np.ndarray,
+    frame_dt: float,
+    speaker_to_col: Optional[Dict[str, int]] = None,
+    min_active_prob: float = 0.05,
+) -> List[Dict[str, Any]]:
+  """Computes per-word acoustic speaker confidence and Top-2 candidates.
+
+  For each word interval ``[start, end]``, integrates soft Stage 2 frame
+  probabilities and returns:
+    - ``confidence``: normalized posterior share of the top-1 speaker in [0, 1]
+    - ``margin``: mean frame probability gap ``p_top1 - p_top2``
+    - ``second_best_speaker``: mapped speaker label of runner-up (or ``None``)
+    - ``second_best_confidence``: normalized posterior share of runner-up
+  """
+  if not asr_words:
+    return []
+  probs = np.asarray(frame_probs, dtype=np.float32)
+  if probs.ndim != 2 or probs.shape[0] == 0 or probs.shape[1] == 0:
+    return [
+        {
+            "confidence": 1.0,
+            "margin": 1.0,
+            "second_best_speaker": None,
+            "second_best_confidence": None,
+        }
+        for _ in asr_words
+    ]
+
+  total_frames, n_k = probs.shape
+  col_to_spk = build_col_to_speaker_map(n_k, speaker_to_col)
+
+  dt = max(1e-6, float(frame_dt))
+  active_idx = np.where(probs.max(axis=1) > min_active_prob)[0]
+  results: List[Dict[str, Any]] = []
+  for w in asr_words:
+    ws, we = _extract_word_bounds(w)
+    if we < ws:
+      we = ws
+    f0 = max(0, min(total_frames - 1, int(math.floor(ws / dt))))
+    f1 = max(f0 + 1, min(total_frames, int(math.ceil(we / dt))))
+    seg = probs[f0:f1]
+    mean_p = seg.mean(axis=0)
+    if float(mean_p.max()) <= min_active_prob and active_idx.size > 0:
+      mid_f = 0.5 * (ws + we) / dt
+      pos = int(np.searchsorted(active_idx, mid_f))
+      cands: List[int] = []
+      if pos > 0:
+        cands.append(int(active_idx[pos - 1]))
+      if pos < len(active_idx):
+        cands.append(int(active_idx[pos]))
+      best_f = min(cands, key=lambda ff: abs(ff - mid_f))
+      mean_p = probs[best_f]
+
+    total_mass = float(np.sum(np.maximum(mean_p, 0.0)))
+    if n_k == 1 or total_mass <= 1e-8:
+      results.append({
+          "confidence": 1.0 if n_k == 1 else 0.0,
+          "margin": float(mean_p[0]) if n_k == 1 else 0.0,
+          "second_best_speaker": None,
+          "second_best_confidence": None,
+      })
+      continue
+
+    order = np.argsort(-mean_p)
+    c1 = int(order[0])
+    c2 = int(order[1])
+    p1 = float(max(0.0, mean_p[c1]))
+    p2 = float(max(0.0, mean_p[c2]))
+    conf1 = p1 / total_mass
+    conf2 = p2 / total_mass
+    spk2 = col_to_spk[c2] if p2 > 1e-4 else None
+    results.append({
+        "confidence": round(conf1, 4),
+        "margin": round(p1 - p2, 4),
+        "second_best_speaker": spk2,
+        "second_best_confidence": round(conf2, 4) if spk2 is not None else None,
+    })
+  return results
 
 
 def fuse_frame_probs_with_llm(
@@ -396,34 +789,84 @@ def extract_text_and_spk(
     max_speaker_id: int = 50,
 ) -> Tuple[str, str]:
   """Extracts plain word sequence and speaker sequence from diarized text."""
+  if not diarized_text:
+    return "", ""
   spk = "1"
   previous_spk = "1"
   result_text: List[str] = []
   result_spk: List[str] = []
-  for word in diarized_text.split():
-    if word.startswith(speaker_prefix):
-      suf_pos = word.find(speaker_suffix, len(speaker_prefix))
-      if suf_pos != -1:
-        extracted = word[len(speaker_prefix):suf_pos]
-        trailing = word[suf_pos + len(speaker_suffix):]
+
+  def _update_spk(extracted: str) -> None:
+    nonlocal spk, previous_spk
+    try:
+      spk_int = int(extracted.strip())
+      if 1 <= spk_int <= max_speaker_id:
+        spk = str(spk_int)
+        previous_spk = spk
       else:
-        extracted = word[len(speaker_prefix):]
-        trailing = ""
-      try:
-        spk_int = int(extracted)
-        if 1 <= spk_int <= max_speaker_id:
-          spk = str(spk_int)
-          previous_spk = spk
-        else:
-          spk = previous_spk
-      except ValueError:
         spk = previous_spk
-      if trailing:
-        result_text.append(trailing)
-        result_spk.append(spk)
-    else:
-      result_text.append(word)
-      result_spk.append(spk)
+    except ValueError:
+      spk = previous_spk
+
+  def _append_token(tok: str, cur_spk: str) -> None:
+    if not tok or _is_punct_only(tok):
+      return
+    if any(is_non_space_script_char(ch) for ch in tok):
+      for nw, _ in tokenize_with_display(tok):
+        result_text.append(nw)
+        result_spk.append(cur_spk)
+    elif _normalize_single_token(tok):
+      result_text.append(tok)
+      result_spk.append(cur_spk)
+
+  def _process_plain_segment(segment: str) -> None:
+    for word in segment.split():
+      if speaker_prefix and speaker_prefix in word:
+        pref_idx = word.find(speaker_prefix)
+        if pref_idx > 0:
+          _append_token(word[:pref_idx], spk)
+        rest = word[pref_idx:]
+        if speaker_suffix:
+          suf_pos = rest.find(speaker_suffix, len(speaker_prefix))
+          if suf_pos != -1:
+            extracted = rest[len(speaker_prefix):suf_pos]
+            trailing = rest[suf_pos + len(speaker_suffix):]
+          else:
+            extracted = rest[len(speaker_prefix):]
+            trailing = ""
+        else:
+          extracted = rest[len(speaker_prefix):]
+          trailing = ""
+        _update_spk(extracted)
+        if trailing:
+          _append_token(trailing, spk)
+      else:
+        _append_token(word, spk)
+
+  if speaker_prefix and speaker_suffix:
+    esc_pref = re.escape(speaker_prefix)
+    esc_suf = re.escape(speaker_suffix)
+    non_pref = r"(?:(?!" + esc_pref + r")\S)"
+    tag_re = re.compile(
+        esc_pref
+        + r"(\s*(?:[Ss][Pp][Ee][Aa][Kk][Ee][Rr]\s+"
+        + non_pref
+        + r"+|"
+        + non_pref
+        + r"*?))"
+        + esc_suf
+    )
+    pos = 0
+    for match in tag_re.finditer(diarized_text):
+      if match.start() > pos:
+        _process_plain_segment(diarized_text[pos:match.start()])
+      _update_spk(match.group(1))
+      pos = match.end()
+    if pos < len(diarized_text):
+      _process_plain_segment(diarized_text[pos:])
+  else:
+    _process_plain_segment(diarized_text)
+
   return " ".join(result_text), " ".join(result_spk)
 
 
@@ -1010,9 +1453,12 @@ def reconcile_chunk_speakers_hungarian(
     ]
     already = max(0, len(reconciled_raw) - s_i)
 
-    if idx < len(chunk_completions) and chunk_completions[idx].strip():
+    raw_comp = (
+        chunk_completions[idx] if idx < len(chunk_completions) else None
+    )
+    if raw_comp is not None and str(raw_comp).strip():
       comp = truncate_completion_suffix(
-          chunk_completions[idx], chunker.completion_suffix
+          str(raw_comp), chunker.completion_suffix
       )
       llm_text, llm_spk = extract_text_and_spk(
           comp,

@@ -1,4 +1,4 @@
-"""Gradio 5.50.0 CPU end-to-end audio demo for Diarizers v1.3.0."""
+"""Gradio 5.50.0 CPU end-to-end audio demo for Diarizers v1.4.0."""
 
 from __future__ import annotations
 
@@ -93,13 +93,34 @@ _DIARIZER_CACHE: dict[str, diarizers.ECAPASpectralDiarizer] = {}
 _ACTIVE_REFINER_REPO: Optional[str] = None
 _ACTIVE_REFINER: Optional[diarizers.DiarizationLMRefiner] = None
 
+LANGUAGE_CHOICES = [
+    "Auto-detect",
+    "en",
+    "zh",
+    "ja",
+    "es",
+    "fr",
+    "de",
+    "ko",
+    "pt",
+    "ru",
+    "ar",
+]
 
-def _get_asr(model_name: str) -> diarizers.WhisperWordASR:
+
+def _get_asr(
+    model_name: str,
+    language: Optional[str] = None,
+) -> diarizers.WhisperWordASR:
+  """Caches one WhisperWordASR per model_name to stay within 16 GiB RAM."""
   if model_name not in _ASR_CACHE:
     _ASR_CACHE[model_name] = diarizers.WhisperWordASR(
         model_name_or_path=model_name,
         device="cpu",
+        language=language,
     )
+  else:
+    _ASR_CACHE[model_name].language = language
   return _ASR_CACHE[model_name]
 
 
@@ -109,6 +130,7 @@ def _get_aligner(model_name: str) -> diarizers.Qwen3ForcedAligner:
         model_name_or_path=model_name,
         backend="auto",
         device="cpu",
+        language=None,
         strict=False,
     )
   return _ALIGNER_CACHE[model_name]
@@ -164,6 +186,8 @@ def run_audio_pipeline(
     use_lg_tpst: bool = True,
     use_word_aligner: bool = False,
     rttm_mode_label: str = DEFAULT_RTTM_LABEL,
+    language_choice: str = "Auto-detect",
+    preserve_punctuation: bool = True,
 ) -> Iterator[Tuple[str, str, str, str, str]]:
   """Runs end-to-end Whisper ASR, optional Aligner, Diarizer, and LLM."""
   if not audio_path:
@@ -181,6 +205,11 @@ def run_audio_pipeline(
   rttm_mode, allow_overlap = RTTM_MODE_LABELS.get(
       rttm_mode_label, ("hybrid", True)
   )
+  eff_lang = (
+      None
+      if not language_choice or language_choice == "Auto-detect"
+      else language_choice
+  )
 
   with _LOCK:
     t0 = time.time()
@@ -191,8 +220,9 @@ def run_audio_pipeline(
         "",
         "",
     )
-    asr_backend = _get_asr(asr_model_name)
+    asr_backend = _get_asr(asr_model_name, language=eff_lang)
     word_segments = asr_backend(audio_path)
+    detected_lang = getattr(asr_backend, "last_detected_language", eff_lang)
     t_asr = time.time() - t0
     if not word_segments:
       yield (
@@ -218,7 +248,9 @@ def run_audio_pipeline(
           "",
       )
       aligner = _get_aligner(aligner_id)
-      word_segments = aligner(audio_path, word_segments)
+      word_segments = aligner(
+          audio_path, word_segments, language=detected_lang
+      )
       used_aligner = bool(aligner.last_alignment_applied)
       t_align = time.time() - t_al0
 
@@ -244,7 +276,7 @@ def run_audio_pipeline(
     stage3_probs = raw_probs if (used_aligner and raw_probs is not None) else (
         smooth_probs if smooth_probs is not None else raw_probs
     )
-    spk_to_col = None
+    spk_to_col = {}
     if stage3_probs is not None:
       acoustic_spks, spk_to_col = diarizers.assign_speakers_from_probs_with_map(
           word_segments, stage3_probs, frame_dt=frame_dt
@@ -256,7 +288,7 @@ def run_audio_pipeline(
     words_list = [w.word for w in word_segments]
     words_str = " ".join(words_list)
     hyp_spk_str = " ".join(acoustic_spks)
-    before_llm_text = diarizers.create_diarized_text(words_list, acoustic_spks)
+    before_llm_norm = diarizers.create_diarized_text(words_list, acoustic_spks)
 
     diar_words_pre = [
         diarizers.DiarizedWord(
@@ -265,6 +297,7 @@ def run_audio_pipeline(
             end=w.end,
             acoustic_speaker=s,
             speaker=s,
+            display_word=w.display_word,
         )
         for w, s in zip(word_segments, acoustic_spks)
     ]
@@ -275,8 +308,8 @@ def run_audio_pipeline(
         hyp_spk=hyp_spk_str,
         hyp_spk_llm_raw=hyp_spk_str,
         hyp_spk_llm=hyp_spk_str,
-        diarized_before_llm=before_llm_text,
-        diarized_after_llm=before_llm_text,
+        diarized_before_llm=before_llm_norm,
+        diarized_after_llm=before_llm_norm,
         duration_sec=dur_sec,
         frame_probs=rttm_probs,
         frame_dt=frame_dt,
@@ -284,13 +317,19 @@ def run_audio_pipeline(
         word_timestamps_source=(
             "qwen3_forced_aligner" if used_aligner else "asr"
         ),
+        language=detected_lang,
+    )
+    before_llm_text = dt_pre.to_text(
+        use_llm_speaker=False, preserve_punctuation=preserve_punctuation
     )
     pre_rttm = dt_pre.to_rttm(mode=rttm_mode, allow_overlap=allow_overlap)
+    pre_srt = dt_pre.to_srt(preserve_punctuation=preserve_punctuation)
+    lang_tag = f" | Lang: {detected_lang}" if detected_lang else ""
 
     if not prof.llm_model_or_path:
       status = (
           f"Done in {t_asr + t_align + t_diar:.1f}s (ASR: {t_asr:.1f}s, "
-          f"Diarization: {t_diar:.1f}s) | Profile: {prof.name} | "
+          f"Diarization: {t_diar:.1f}s) | Profile: {prof.name}{lang_tag} | "
           f"Words: {len(word_segments)} | Speakers: {len(set(acoustic_spks))}"
       )
       yield (
@@ -298,7 +337,7 @@ def run_audio_pipeline(
           before_llm_text,
           before_llm_text,
           pre_rttm,
-          dt_pre.to_srt(),
+          pre_srt,
       )
       return
 
@@ -310,7 +349,7 @@ def run_audio_pipeline(
         before_llm_text,
         f"Running {prof.llm_model_or_path} on CPU...",
         pre_rttm,
-        dt_pre.to_srt(),
+        pre_srt,
     )
 
     t2 = time.time()
@@ -321,7 +360,7 @@ def run_audio_pipeline(
     t_llm = time.time() - t2
     chosen_spk_str = lg_llm_spk if use_lg_tpst else raw_llm_spk
     final_spks = chosen_spk_str.split()
-    after_llm_text = diarizers.create_diarized_text(words_list, final_spks)
+    after_llm_norm = diarizers.create_diarized_text(words_list, final_spks)
 
     diar_words_post = [
         diarizers.DiarizedWord(
@@ -330,6 +369,7 @@ def run_audio_pipeline(
             end=w.end,
             acoustic_speaker=ac_s,
             speaker=fn_s,
+            display_word=w.display_word,
         )
         for w, ac_s, fn_s in zip(word_segments, acoustic_spks, final_spks)
     ]
@@ -340,8 +380,8 @@ def run_audio_pipeline(
         hyp_spk=hyp_spk_str,
         hyp_spk_llm_raw=raw_llm_spk,
         hyp_spk_llm=chosen_spk_str,
-        diarized_before_llm=before_llm_text,
-        diarized_after_llm=after_llm_text,
+        diarized_before_llm=before_llm_norm,
+        diarized_after_llm=after_llm_norm,
         duration_sec=dur_sec,
         frame_probs=rttm_probs,
         frame_dt=frame_dt,
@@ -349,6 +389,10 @@ def run_audio_pipeline(
         word_timestamps_source=(
             "qwen3_forced_aligner" if used_aligner else "asr"
         ),
+        language=detected_lang,
+    )
+    after_llm_text = dt_post.to_text(
+        use_llm_speaker=True, preserve_punctuation=preserve_punctuation
     )
     changed = sum(1 for a, b in zip(acoustic_spks, final_spks) if a != b)
     total_t = t_asr + t_align + t_diar + t_llm
@@ -356,7 +400,7 @@ def run_audio_pipeline(
     status = (
         f"Completed in {total_t:.1f}s (ASR: {t_asr:.1f}s{al_tag}, "
         f"Diarization: {t_diar:.1f}s, DiarizationLM: {t_llm:.1f}s) | "
-        f"Profile: {prof.name} | Words: {len(word_segments)} | "
+        f"Profile: {prof.name}{lang_tag} | Words: {len(word_segments)} | "
         f"Speakers: {len(set(final_spks))} | "
         f"Relabeled: {changed}/{len(word_segments)} ({mode_str})"
     )
@@ -365,21 +409,22 @@ def run_audio_pipeline(
         before_llm_text,
         after_llm_text,
         dt_post.to_rttm(mode=rttm_mode, allow_overlap=allow_overlap),
-        dt_post.to_srt(),
+        dt_post.to_srt(preserve_punctuation=preserve_punctuation),
     )
 
 
 def build_demo() -> gr.Blocks:
-  """Builds the Gradio Blocks interface for Diarizers v1.3.0."""
+  """Builds the Gradio Blocks interface for Diarizers v1.4.0."""
   with gr.Blocks(
-      title="Diarizers v1.3.0 — End-to-End Audio ASR + Diarization + LLM"
+      title="Diarizers v1.4.0 — End-to-End Audio ASR + Diarization + LLM"
   ) as demo:
     gr.Markdown(
-        "# 🎙️ Diarizers v1.3.0 — End-to-End Open-Source ASR, Forced "
+        "# 🎙️ Diarizers v1.4.0 — End-to-End Open-Source ASR, Forced "
         "Alignment, Speaker Diarization & DiarizationLM\n"
-        "> End-to-end Apache-2.0/MIT audio pipeline combining **Whisper ASR** "
-        "+ **`Qwen3-ForcedAligner-0.6B`** + **`powerset_ward` "
-        "(`pyannote/segmentation-3.0` + "
+        "> End-to-end multilingual Apache-2.0/MIT audio pipeline combining "
+        "**Whisper / Faster-Whisper ASR** (auto language detection + "
+        "preserved punctuation) + **`Qwen3-ForcedAligner-0.6B`** + "
+        "**`powerset_ward` (`pyannote/segmentation-3.0` + "
         "[`FlaxSpeaker`](https://github.com/wq2012/FlaxSpeaker) "
         "`univ_full_eres2conformer_xl_diar_adapt` / `ECAPA-TDNN`)** + "
         "**[`DiarizationLM-Gemma-4-12B-v1`]"
@@ -406,7 +451,10 @@ def build_demo() -> gr.Blocks:
                 if os.path.isfile(EXAMPLE_AUDIO_1)
                 else None
             ),
-            label="1. Input Conversation Audio (.wav / .mp3 / .flac)",
+            label=(
+                "1. Input Conversation Audio/Video "
+                "(.wav / .mp3 / .m4a / .mp4 / .flac / .ogg)"
+            ),
         )
         profile_dd = gr.Dropdown(
             choices=list(PROFILE_LABELS.keys()),
@@ -422,24 +470,33 @@ def build_demo() -> gr.Blocks:
             value="openai/whisper-base.en",
             label=(
                 "3. Stage 1: Whisper ASR Model "
-                "(`whisper-base.en` fastest on CPU)"
+                "(`whisper-large-v3-turbo` for multilingual)"
             ),
+        )
+        lang_dd = gr.Dropdown(
+            choices=LANGUAGE_CHOICES,
+            value="Auto-detect",
+            label="4. Language (Auto-detect propagates to Forced Aligner)",
         )
         preset_dd = gr.Dropdown(
             choices=list(PRESET_LABELS.keys()),
             value="Profile Default (Recommended)",
-            label="4. Stage 2: Optional Acoustic Preset Override",
+            label="5. Stage 2: Optional Acoustic Preset Override",
         )
         num_spk_slider = gr.Slider(
             minimum=0,
             maximum=10,
             step=1,
             value=2,
-            label="5. Known Speaker Count (0 = Auto-detect 1..10 speakers)",
+            label="6. Known Speaker Count (0 = Auto-detect 1..10 speakers)",
         )
         use_lg = gr.Checkbox(
             value=True,
             label="Enable Locality-Gated Speaker Transfer (LG-TPST)",
+        )
+        keep_punct = gr.Checkbox(
+            value=True,
+            label="Preserve Capitalization & Punctuation in Output",
         )
         use_aligner = gr.Checkbox(
             value=False,
@@ -451,7 +508,7 @@ def build_demo() -> gr.Blocks:
         rttm_mode_dd = gr.Dropdown(
             choices=list(RTTM_MODE_LABELS.keys()),
             value=DEFAULT_RTTM_LABEL,
-            label="6. RTTM Export Mode (Overlap-Aware Hybrid Default)",
+            label="7. RTTM Export Mode (Overlap-Aware Hybrid Default)",
         )
         run_audio_btn = gr.Button(
             "Run End-to-End Audio Pipeline", variant="primary"
@@ -484,6 +541,8 @@ def build_demo() -> gr.Blocks:
           True,
           False,
           DEFAULT_RTTM_LABEL,
+          "Auto-detect",
+          True,
       ])
     if os.path.isfile(EXAMPLE_AUDIO_2):
       example_rows.append([
@@ -495,6 +554,8 @@ def build_demo() -> gr.Blocks:
           True,
           False,
           DEFAULT_RTTM_LABEL,
+          "Auto-detect",
+          True,
       ])
     if example_rows:
       gr.Examples(
@@ -508,6 +569,8 @@ def build_demo() -> gr.Blocks:
               use_lg,
               use_aligner,
               rttm_mode_dd,
+              lang_dd,
+              keep_punct,
           ],
       )
 
@@ -522,6 +585,8 @@ def build_demo() -> gr.Blocks:
             use_lg,
             use_aligner,
             rttm_mode_dd,
+            lang_dd,
+            keep_punct,
         ],
         outputs=[
             out_status,

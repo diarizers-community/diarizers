@@ -2,6 +2,8 @@
 
 import math
 import os
+import shutil
+import subprocess
 from typing import Any, Dict, List, Optional, Tuple, Union
 import warnings
 import wave
@@ -70,7 +72,10 @@ class Conv1dSame(nn.Module):
     if self.pad > 0:
       left = self.pad // 2
       right = self.pad - left
-      x = F.pad(x, (left, right), mode="reflect")
+      pad_mode = (
+          "reflect" if int(x.shape[-1]) > max(left, right) else "replicate"
+      )
+      x = F.pad(x, (left, right), mode=pad_mode)
     return self.conv(x)
 
 
@@ -856,6 +861,28 @@ def probs_to_rttm_turns(
   prim_act = top_v >= float(primary_threshold)
   active_mat[np.arange(n_frames)[prim_act], top_k[prim_act]] = True
 
+  resolved_labels: Dict[int, str] = {}
+  if speaker_labels is not None:
+    for col_k, lbl in speaker_labels.items():
+      c_i = int(col_k)
+      if 0 <= c_i < n_k and c_i not in resolved_labels:
+        resolved_labels[c_i] = str(lbl)
+  used_lbls = set(resolved_labels.values())
+  next_id = (
+      max((int(lbl) for lbl in used_lbls if lbl.isdigit()), default=0) + 1
+  )
+  for col_k in range(n_k):
+    if col_k not in resolved_labels:
+      if not speaker_labels:
+        cand = str(col_k + 1)
+      else:
+        while str(next_id) in used_lbls:
+          next_id += 1
+        cand = str(next_id)
+        next_id += 1
+      resolved_labels[col_k] = cand
+      used_lbls.add(cand)
+
   turns: List[types.SpeakerTurn] = []
   for k in range(n_k):
     act = active_mat[:, k]
@@ -876,11 +903,7 @@ def probs_to_rttm_turns(
         else:
           closed.append((s, e))
       runs = closed
-    spk_lbl = (
-        str(speaker_labels[k])
-        if speaker_labels is not None and k in speaker_labels
-        else str(k + 1)
-    )
+    spk_lbl = resolved_labels[k]
     for s, e in runs:
       if e - s >= min_duration_on and e > s:
         turns.append(types.SpeakerTurn(start=s, end=e, speaker=spk_lbl))
@@ -943,32 +966,205 @@ def probs_to_speaker_turns(
   return turns
 
 
+def _decode_audio_ffmpeg(
+    path: str, target_sr: int = 16000
+) -> Optional[np.ndarray]:
+  """Decodes any audio/video file to mono float32 PCM via ffmpeg stdout pipe."""
+  ffmpeg_bin = shutil.which("ffmpeg")
+  if not ffmpeg_bin:
+    return None
+  input_arg = os.path.abspath(path) if os.path.exists(path) else path
+  cmd = [
+      ffmpeg_bin,
+      "-nostdin",
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-i",
+      input_arg,
+      "-f",
+      "f32le",
+      "-acodec",
+      "pcm_f32le",
+      "-ac",
+      "1",
+      "-ar",
+      str(int(target_sr)),
+      "pipe:1",
+  ]
+  proc = subprocess.run(cmd, capture_output=True)
+  if proc.returncode != 0:
+    return None
+  if not proc.stdout:
+    return np.zeros((0,), dtype=np.float32)
+  return np.frombuffer(proc.stdout, dtype=np.float32).copy()
+
+
+def _decode_audio_pyav(
+    path: str, target_sr: int = 16000
+) -> Optional[np.ndarray]:
+  """Decodes audio/video via PyAV (``av``) if installed."""
+  try:
+    import av
+  except ImportError:
+    return None
+  chunks: List[np.ndarray] = []
+  with av.open(path) as container:
+    audio_streams = [s for s in container.streams if s.type == "audio"]
+    if not audio_streams:
+      return np.zeros((0,), dtype=np.float32)
+    stream = audio_streams[0]
+    resampler = av.AudioResampler(
+        format="fltp", layout="mono", rate=int(target_sr)
+    )
+    for frame in container.decode(stream):
+      for r_frame in resampler.resample(frame):
+        arr = r_frame.to_ndarray()
+        if arr.ndim > 1:
+          arr = arr.reshape(-1)
+        chunks.append(np.asarray(arr, dtype=np.float32))
+    for r_frame in resampler.resample(None):
+      arr = r_frame.to_ndarray()
+      if arr.ndim > 1:
+        arr = arr.reshape(-1)
+      chunks.append(np.asarray(arr, dtype=np.float32))
+  if not chunks:
+    return np.zeros((0,), dtype=np.float32)
+  return np.concatenate(chunks, axis=0).astype(np.float32, copy=False)
+
+
+def _decode_audio_torchaudio(
+    path: str,
+) -> Optional[Tuple[np.ndarray, int]]:
+  """Decodes audio via ``torchaudio.load`` if installed."""
+  try:
+    import torchaudio
+  except ImportError:
+    return None
+  try:
+    wav_t, sr = torchaudio.load(path)
+    wav_np = wav_t.detach().cpu().numpy().astype(np.float32, copy=False)
+    if wav_np.ndim > 1:
+      wav_np = np.mean(wav_np, axis=0, dtype=np.float32)
+    return wav_np, int(sr)
+  except Exception:
+    return None
+
+
+def _decode_audio_wave(path: str) -> Tuple[np.ndarray, int]:
+  """Decodes uncompressed PCM WAV via stdlib ``wave``."""
+  with wave.open(path, "rb") as wf:
+    sr = wf.getframerate()
+    n_ch = wf.getnchannels()
+    sampwidth = wf.getsampwidth()
+    raw = wf.readframes(wf.getnframes())
+  if not raw:
+    return np.zeros((0,), dtype=np.float32), int(sr)
+  if sampwidth == 1:
+    raw_u8 = np.frombuffer(raw, dtype=np.uint8).astype(np.float32)
+    pcm = (raw_u8 - 128.0) / 128.0
+  elif sampwidth == 2:
+    pcm = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+  elif sampwidth == 4:
+    pcm = (
+        np.frombuffer(raw, dtype=np.int32).astype(np.float32) / 2147483648.0
+    )
+  else:
+    raise RuntimeError(f"Unsupported WAV sample width: {sampwidth} bytes")
+  wav = (
+      np.mean(pcm.reshape(-1, n_ch), axis=1, dtype=np.float32)
+      if n_ch > 1
+      else pcm
+  )
+  return wav, int(sr)
+
+
 def load_audio_16k(
-    audio_input: Union[str, np.ndarray, Tuple[np.ndarray, int]],
+    audio_input: Union[str, os.PathLike, np.ndarray, Tuple[np.ndarray, int]],
     target_sr: int = 16000,
 ) -> np.ndarray:
-  """Loads mono float32 waveform at 16 kHz from path or array."""
-  if isinstance(audio_input, str):
+  """Loads mono float32 waveform at ``target_sr`` Hz from path or array.
+
+  Supports WAV/FLAC/OGG via ``soundfile`` and automatically falls back to
+  zero-temp-file ``ffmpeg`` piping, ``av`` (PyAV), ``torchaudio``, or stdlib
+  ``wave`` for ``.mp3``, ``.m4a``, ``.mp4``, ``.webm``, ``.opus``, and ``.aac``.
+  """
+  if isinstance(audio_input, (str, os.PathLike)):
+    path = os.fspath(audio_input)
+    if not os.path.isfile(path):
+      raise FileNotFoundError(f"Audio file not found: '{path}'")
+
+    wav: Optional[np.ndarray] = None
+    sr: int = target_sr
+    errors: List[str] = []
+
     if sf is not None:
-      wav, sr = sf.read(audio_input, dtype="float32")
-    else:
-      with wave.open(audio_input, "rb") as wf:
-        sr = wf.getframerate()
-        n_ch = wf.getnchannels()
-        raw = wf.readframes(wf.getnframes())
-      pcm = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
-      wav = (
-          np.mean(pcm.reshape(-1, n_ch), axis=1, dtype=np.float32)
-          if n_ch > 1
-          else pcm
+      try:
+        wav, sr = sf.read(path, dtype="float32")
+      except Exception as exc:
+        errors.append(f"soundfile: {exc}")
+
+    if wav is None:
+      ff_wav = _decode_audio_ffmpeg(path, target_sr=target_sr)
+      if ff_wav is not None:
+        wav = ff_wav
+        sr = target_sr
+      else:
+        errors.append("ffmpeg: unavailable or decode failed")
+
+    if wav is None:
+      try:
+        av_wav = _decode_audio_pyav(path, target_sr=target_sr)
+        if av_wav is not None:
+          wav = av_wav
+          sr = target_sr
+        else:
+          errors.append("av: not installed")
+      except Exception as exc:
+        errors.append(f"av: {exc}")
+
+    if wav is None:
+      ta_res = _decode_audio_torchaudio(path)
+      if ta_res is not None:
+        wav, sr = ta_res
+      else:
+        errors.append("torchaudio: unavailable or decode failed")
+
+    if wav is None:
+      try:
+        wav, sr = _decode_audio_wave(path)
+      except Exception as exc:
+        errors.append(f"wave: {exc}")
+
+    if wav is None:
+      detail = "; ".join(errors)
+      raise RuntimeError(
+          f"Could not decode audio file '{path}' ({detail}). "
+          "Install ffmpeg on PATH or `pip install av` for MP3/M4A/MP4/WEBM."
       )
   elif isinstance(audio_input, tuple):
     wav, sr = np.asarray(audio_input[0], dtype=np.float32), int(audio_input[1])
   else:
     wav, sr = np.asarray(audio_input, dtype=np.float32), target_sr
 
-  if wav.ndim > 1:
-    wav = np.mean(wav, axis=1, dtype=np.float32)
+  if wav.size == 0:
+    return np.zeros((0,), dtype=np.float32)
+
+  if wav.ndim == 0:
+    wav = wav.reshape(1)
+  elif wav.ndim > 2:
+    wav = np.squeeze(wav)
+    if wav.ndim == 0:
+      wav = wav.reshape(1)
+    while wav.ndim > 2:
+      wav = np.mean(wav, axis=0, dtype=np.float32)
+  if wav.ndim == 2:
+    if wav.shape[0] <= 8 and wav.shape[1] > wav.shape[0]:
+      wav = np.mean(wav, axis=0, dtype=np.float32)
+    else:
+      wav = np.mean(wav, axis=1, dtype=np.float32)
+  if not np.all(np.isfinite(wav)):
+    wav = np.nan_to_num(wav, nan=0.0, posinf=1.0, neginf=-1.0)
   if sr != target_sr and wav.size > 0:
     from scipy import signal
 
@@ -976,11 +1172,13 @@ def load_audio_16k(
     wav = signal.resample_poly(wav, target_sr // gcd, sr // gcd).astype(
         np.float32
     )
-  return wav
+  return np.ascontiguousarray(wav, dtype=np.float32)
 
 
 class ECAPASpectralDiarizer:
   """Speaker Diarizer combining PyanNet, ECAPA-TDNN, and Spectral Clustering."""
+
+  accepts_waveform_array: bool = True
 
   def __init__(
       self,
@@ -1138,20 +1336,19 @@ class ECAPASpectralDiarizer:
     if seg_mod is None or torch is None:
       return None
     chunk_samples = 10 * sample_rate
-    seg_chunks: List[Any] = []
-    for s in range(0, len(waveform), chunk_samples):
-      c = waveform[s:s + chunk_samples]
-      if len(c) < chunk_samples:
-        c = np.pad(c, (0, chunk_samples - len(c)))
-      seg_chunks.append(torch.from_numpy(np.asarray(c, dtype=np.float32)))
-    if not seg_chunks:
+    starts = list(range(0, len(waveform), chunk_samples))
+    if not starts:
       return None
     ml_list: List[np.ndarray] = []
     with torch.no_grad():
-      for i in range(0, len(seg_chunks), self.batch_size):
-        b = torch.stack(seg_chunks[i:i + self.batch_size], dim=0).to(
-            self.device
-        )
+      for i in range(0, len(starts), self.batch_size):
+        batch_chunks: List[np.ndarray] = []
+        for s in starts[i:i + self.batch_size]:
+          c = waveform[s:s + chunk_samples]
+          if len(c) < chunk_samples:
+            c = np.pad(c, (0, chunk_samples - len(c)))
+          batch_chunks.append(np.asarray(c, dtype=np.float32))
+        b = torch.from_numpy(np.stack(batch_chunks, axis=0)).to(self.device)
         lp = seg_mod(b)
         if hasattr(seg_mod, "to_multilabel"):
           ml = seg_mod.to_multilabel(lp, soft=True)
@@ -1225,18 +1422,17 @@ class ECAPASpectralDiarizer:
     if not starts:
       starts = [0]
 
-    chunks: List[np.ndarray] = []
-    for s in starts:
-      c = waveform[s:s + win_samp]
-      if len(c) < win_samp:
-        c = np.pad(c, (0, win_samp - len(c)))
-      chunks.append(np.asarray(c, dtype=np.float32))
-
     argmax_list: List[np.ndarray] = []
     soft_list: List[np.ndarray] = []
     with torch.no_grad():
-      for i0 in range(0, len(chunks), self.batch_size):
-        arr = np.stack(chunks[i0:i0 + self.batch_size], axis=0)
+      for i0 in range(0, len(starts), self.batch_size):
+        batch_chunks: List[np.ndarray] = []
+        for s in starts[i0:i0 + self.batch_size]:
+          c = waveform[s:s + win_samp]
+          if len(c) < win_samp:
+            c = np.pad(c, (0, win_samp - len(c)))
+          batch_chunks.append(np.asarray(c, dtype=np.float32))
+        arr = np.stack(batch_chunks, axis=0)
         b_t = torch.from_numpy(arr).to(self.device)
         lp = seg_mod(b_t)
         cls_arg = torch.argmax(lp, dim=-1).cpu().numpy().astype(np.uint8)
@@ -1449,8 +1645,11 @@ class ECAPASpectralDiarizer:
 
     cs_meta = np.asarray(cs_meta_list, dtype=np.float32)
     emb_all = self._encode_variable_tracks(encoder, tracks)
+    tracks.clear()
+    del fb_base
     if sec_encoder is not None and sec_tracks:
       emb_sec = self._encode_variable_tracks(sec_encoder, sec_tracks)
+      sec_tracks.clear()
       emb_all = spectral.l2_normalize_rows(
           np.concatenate(
               [
@@ -1460,6 +1659,7 @@ class ECAPASpectralDiarizer:
               axis=1,
           )
       )
+    del sec_fb
     durs = cs_meta[:, 2]
     lo_k = (
         int(num_speakers)
@@ -1603,11 +1803,13 @@ class ECAPASpectralDiarizer:
         times.append((tail_s * 0.01, num_frames * 0.01))
 
     if torch is not None and isinstance(chunks[0], torch.Tensor):
-      batch_tensor = torch.stack(chunks, dim=0).to(self.device)
       embs_list: List[np.ndarray] = []
       with torch.no_grad():
-        for i in range(0, len(batch_tensor), self.batch_size):
-          out = encoder(batch_tensor[i:i + self.batch_size])
+        for i in range(0, len(chunks), self.batch_size):
+          batch_t = torch.stack(
+              chunks[i:i + self.batch_size], dim=0
+          ).to(self.device)
+          out = encoder(batch_t)
           if isinstance(out, torch.Tensor):
             out = F.normalize(out, p=2, dim=1).cpu().numpy()
           else:

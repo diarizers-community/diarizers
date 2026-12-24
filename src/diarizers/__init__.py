@@ -1,7 +1,14 @@
-"""Diarizers v1.3.0: Open-Source ASR, Forced Alignment, Diarization & LLM."""
+"""Diarizers v1.4.0: Open-Source ASR, Forced Alignment, Diarization & LLM."""
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 
+from diarizers.adapters import (
+    refine_pyannote,
+    refine_rttm,
+    refine_whisperx,
+    turns_to_pyannote_annotation,
+    whisperx_to_diarized_transcript,
+)
 from diarizers.alignment import (
     ChunkedPromptBuilder,
     UtteranceChunker,
@@ -9,10 +16,13 @@ from diarizers.alignment import (
     assign_speakers,
     assign_speakers_from_probs,
     assign_speakers_from_probs_with_map,
+    build_col_to_speaker_map,
+    compute_word_speaker_confidence,
     create_diarized_text,
     extract_text_and_spk,
     fuse_frame_probs_with_llm,
     get_oracle_speakers,
+    join_display_words,
     levenshtein_with_edits,
     locality_gated_speaker_transfer,
     normalize_text,
@@ -20,14 +30,17 @@ from diarizers.alignment import (
     speakers_transform,
     strip_control_tokens,
     tokenize_multilingual_text,
+    tokenize_with_display,
     tpst_align,
     transcript_preserving_speaker_transfer,
     truncate_completion_suffix,
 )
 from diarizers.asr import (
     AudioCppASR,
+    FasterWhisperWordASR,
     PrecomputedASR,
     WhisperWordASR,
+    resolve_faster_whisper_model,
     turns_to_word_segments,
 )
 from diarizers.configs import (
@@ -198,6 +211,7 @@ __all__ = [
     "FLAXSPEAKER_V2_PRESET",
     "FLAXSPEAKER_XL_DIAR_PRESET",
     "FLAXSPEAKER_XL_PRESET",
+    "FasterWhisperWordASR",
     "FlaxSpeakerERes2Conformer",
     "MAX_PROFILE",
     "MEETING_MULTISPK_PRESET",
@@ -230,6 +244,7 @@ __all__ = [
     "balance_center_embeddings",
     "bootstrap_paired_ci",
     "bootstrap_paired_der_jer_ci",
+    "build_col_to_speaker_map",
     "build_locality_preserving_oracle",
     "build_sft_dataset",
     "compute_corpus_metrics",
@@ -239,6 +254,7 @@ __all__ = [
     "compute_utt_oracle_and_degraded",
     "compute_utterance_metrics",
     "compute_weighted_centroids",
+    "compute_word_speaker_confidence",
     "create_diarized_text",
     "degrade_speakers",
     "evaluate_der_jer",
@@ -255,6 +271,7 @@ __all__ = [
     "is_flaxspeaker_diar_config",
     "is_flaxspeaker_diar_model_id",
     "is_flaxspeaker_model_id",
+    "join_display_words",
     "l2_normalize_rows",
     "levenshtein_with_edits",
     "load_audio_16k",
@@ -271,7 +288,11 @@ __all__ = [
     "reconcile_chunk_speakers_hungarian",
     "reconcile_word_timestamps",
     "refine_cosine_em",
+    "refine_pyannote",
+    "refine_rttm",
+    "refine_whisperx",
     "resolve_default_gguf_filename",
+    "resolve_faster_whisper_model",
     "resolve_pipeline_profile",
     "run_lora_sft_training",
     "smooth_frame_probs",
@@ -279,9 +300,12 @@ __all__ = [
     "stitch_powerset_probs",
     "strip_control_tokens",
     "tokenize_multilingual_text",
+    "tokenize_with_display",
     "tpst_align",
     "transcript_preserving_speaker_transfer",
     "truncate_completion_suffix",
+    "turns_to_pyannote_annotation",
     "turns_to_word_segments",
     "ward_cluster_auto_k",
+    "whisperx_to_diarized_transcript",
 ]
