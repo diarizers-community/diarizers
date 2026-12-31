@@ -1,0 +1,81 @@
+cff-version: 1.2.0
+message: If you use diarizers or DiarizationLM models in your research, please cite the following work.
+title: 'Diarizers: Open-Source ASR, Forced Alignment, Speaker Diarization, and DiarizationLM'
+version: 1.4.0
+license: Apache-2.0
+repository-code: https://github.com/diarizers-community/diarizers
+url: https://huggingface.co/diarizers-community
+authors:
+- family-names: Akesbi
+  given-names: Kamil
+- &id001
+  family-names: Wang
+  given-names: Quan
+  email: quanw@google.com
+  orcid: https://orcid.org/0000-0001-5483-0243
+- family-names: Gandhi
+  given-names: Sanchit
+keywords:
+- speaker diarization
+- DiarizationLM
+- ASR
+- forced alignment
+- speech recognition
+preferred-citation:
+  type: conference-paper
+  title: 'DiarizationLM: Speaker Diarization Post-Processing with Large Language Models'
+  authors:
+  - *id001
+  - family-names: Huang
+    given-names: Yiling
+  - family-names: Zhao
+    given-names: Guanlong
+  - family-names: Clark
+    given-names: Evan
+  - family-names: Xia
+    given-names: Wei
+  - family-names: Liao
+    given-names: Hank
+  collection-title: Proc. Interspeech 2024
+  year: 2024
+  url: https://arxiv.org/abs/2401.03506
+  identifiers:
+  - type: other
+    value: arXiv:2401.03506
+    description: arXiv e-print
+references:
+- type: article
+  title: 'FlaxSpeaker: An Open-Source Speaker Verification Framework in JAX and Flax'
+  authors:
+  - *id001
+  journal: arXiv preprint arXiv:2612.45261
+  year: 2026
+  month: 12
+  url: https://arxiv.org/abs/2612.45261
+  identifiers:
+  - type: other
+    value: arXiv:2612.45261
+    description: arXiv e-print
+- type: conference-paper
+  title: Speaker Diarization with LSTM
+  authors:
+  - *id001
+  - family-names: Downey
+    given-names: Carlton
+  - family-names: Wan
+    given-names: Li
+  - family-names: Mansfield
+    given-names: Philip Andrew
+  - family-names: Lopez Moreno
+    given-names: Ignacio
+  collection-title: 2018 IEEE International Conference on Acoustics, Speech and Signal Processing (ICASSP)
+  publisher:
+    name: IEEE
+  start: 5239
+  end: 5243
+  year: 2018
+  url: https://arxiv.org/abs/1710.10468
+  identifiers:
+  - type: other
+    value: arXiv:1710.10468
+    description: arXiv e-print
