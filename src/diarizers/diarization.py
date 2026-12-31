@@ -42,6 +42,7 @@ except ImportError:  # pragma: no cover
   F = None  # type: ignore
 
 from diarizers import configs
+from diarizers import flaxsegment_backend
 from diarizers import flaxspeaker_encoder
 from diarizers import spectral
 from diarizers import types
@@ -1219,8 +1220,11 @@ class ECAPASpectralDiarizer:
     )
     self.last_frame_probs: Optional[np.ndarray] = None
     self.last_raw_frame_probs: Optional[np.ndarray] = None
-    self.last_frame_dt: float = 10.0 / 295.0
+    self.last_frame_dt: float = 10.0 / 250.0
     self.last_duration_sec: float = 0.0
+    self._last_seg_frame_dt: float = 10.0 / 500.0
+    self.last_scd_probs: Optional[np.ndarray] = None
+    self.last_scd_frame_dt: float = 0.02
 
   @property
   def segmentation_model(self) -> Optional[Any]:
@@ -1290,12 +1294,20 @@ class ECAPASpectralDiarizer:
         or (nn is not None and not isinstance(self.encoder, nn.Module))
     ):
       return None
-    if torch is None:
+    is_fs_seg = flaxsegment_backend.is_flaxsegment_model_id(
+        self.segmentation_model_spec
+    )
+    if torch is None and not is_fs_seg:
       return None
     try:
-      self._seg_mod = PyanNetSegmentation.from_pretrained(
-          self.segmentation_model_spec, device=self.device
-      )
+      if is_fs_seg:
+        self._seg_mod = flaxsegment_backend.FlaxSegmentModel.from_pretrained(
+            self.segmentation_model_spec, device=self.device
+        )
+      else:
+        self._seg_mod = PyanNetSegmentation.from_pretrained(
+            self.segmentation_model_spec, device=self.device
+        )
     except Exception as exc:
       warnings.warn(
           f"Could not load segmentation model '{self.segmentation_model_spec}'"
@@ -1310,7 +1322,7 @@ class ECAPASpectralDiarizer:
       waveform: np.ndarray,
       sample_rate: int = 16000,
   ) -> Optional[np.ndarray]:
-    """Runs PyanNetSegmentation on 10s chunks for (T_seg, 3) activity curves."""
+    """Runs FlaxSegment or PyanNet on 10s chunks for (T_seg, 3) curves."""
     if waveform.size == 0:
       return None
     if self.segmentation_fn is not None:
@@ -1318,8 +1330,11 @@ class ECAPASpectralDiarizer:
       if custom_seg is None:
         return None
       if isinstance(custom_seg, np.ndarray) and custom_seg.ndim == 2:
+        dur_s = max(1e-4, len(waveform) / float(sample_rate))
+        self._last_seg_frame_dt = dur_s / float(max(1, custom_seg.shape[0]))
         return np.asarray(custom_seg, dtype=np.float32)
       frame_dt = 10.0 / 589.0
+      self._last_seg_frame_dt = frame_dt
       dur_sec = len(waveform) / float(sample_rate)
       num_seg_frames = max(1, int(np.ceil(dur_sec / frame_dt)))
       ml = np.zeros((num_seg_frames, 3), dtype=np.float32)
@@ -1333,42 +1348,71 @@ class ECAPASpectralDiarizer:
         ml[f0:f1, idx_seg % 3] = 1.0
       return ml
     seg_mod = self._ensure_segmentation_model()
-    if seg_mod is None or torch is None:
+    if seg_mod is None:
+      return None
+    is_onnx = bool(getattr(seg_mod, "is_onnx_runner", False))
+    if not is_onnx and torch is None:
       return None
     chunk_samples = 10 * sample_rate
     starts = list(range(0, len(waveform), chunk_samples))
     if not starts:
       return None
     ml_list: List[np.ndarray] = []
-    with torch.no_grad():
-      for i in range(0, len(starts), self.batch_size):
-        batch_chunks: List[np.ndarray] = []
-        for s in starts[i:i + self.batch_size]:
-          c = waveform[s:s + chunk_samples]
-          if len(c) < chunk_samples:
-            c = np.pad(c, (0, chunk_samples - len(c)))
-          batch_chunks.append(np.asarray(c, dtype=np.float32))
-        b = torch.from_numpy(np.stack(batch_chunks, axis=0)).to(self.device)
-        lp = seg_mod(b)
-        if hasattr(seg_mod, "to_multilabel"):
-          ml = seg_mod.to_multilabel(lp, soft=True)
-        else:
-          ml = lp
-        ml_list.append(ml.cpu().numpy())
-    return np.concatenate(ml_list, axis=0).reshape(-1, 3)
+    for i in range(0, len(starts), self.batch_size):
+      batch_chunks: List[np.ndarray] = []
+      for s in starts[i:i + self.batch_size]:
+        c = waveform[s:s + chunk_samples]
+        if len(c) < chunk_samples:
+          c = np.pad(c, (0, chunk_samples - len(c)))
+        batch_chunks.append(np.asarray(c, dtype=np.float32))
+      arr = np.stack(batch_chunks, axis=0)
+      if is_onnx:
+        lp_np = seg_mod(arr)
+        if isinstance(lp_np, tuple):
+          lp_np = lp_np[0]
+        ml_np = seg_mod.to_multilabel(lp_np, soft=True)
+      else:
+        with torch.no_grad():
+          b = torch.from_numpy(arr).to(self.device)
+          lp = seg_mod(b)
+          if isinstance(lp, tuple):
+            lp = lp[0]
+          if hasattr(seg_mod, "to_multilabel"):
+            ml_t = seg_mod.to_multilabel(lp, soft=True)
+            ml_np = (
+                ml_t.cpu().numpy()
+                if hasattr(ml_t, "cpu")
+                else np.asarray(ml_t, dtype=np.float32)
+            )
+          else:
+            ml_np = (
+                lp.cpu().numpy()
+                if hasattr(lp, "cpu")
+                else np.asarray(lp, dtype=np.float32)
+            )
+      ml_list.append(np.asarray(ml_np, dtype=np.float32))
+    stacked = np.concatenate(ml_list, axis=0)
+    if stacked.ndim == 3 and stacked.shape[1] > 0:
+      self._last_seg_frame_dt = 10.0 / float(stacked.shape[1])
+    return stacked.reshape(-1, 3)
 
   def snap_turn_boundaries(
       self,
       times: List[Tuple[float, float]],
       labels: np.ndarray,
       ml_flat: Optional[np.ndarray],
+      frame_dt: Optional[float] = None,
   ) -> List[float]:
-    """Snaps speaker transitions to PyanNet local speaker change peaks."""
+    """Snaps speaker transitions to neural local speaker-change peaks."""
     n = len(labels)
     if n == 0:
       return []
     boundaries: List[float] = [times[0][0]]
-    frame_dt = 10.0 / 589.0
+    eff_dt = (
+        float(frame_dt)
+        if frame_dt is not None and frame_dt > 0.0
+        else float(getattr(self, "_last_seg_frame_dt", 10.0 / 589.0))
+    )
     tol = getattr(self.preset, "boundary_snap_tolerance_sec", 0.35)
     max_t = times[-1][1]
     for idx in range(1, n):
@@ -1376,10 +1420,10 @@ class ECAPASpectralDiarizer:
       if ml_flat is None or labels[idx] == labels[idx - 1]:
         snapped = t_mid
       else:
-        f_lo = max(1, int(max(0.0, t_mid - tol) / frame_dt))
-        f_hi = min(len(ml_flat) - 2, int((t_mid + tol) / frame_dt))
+        f_lo = max(1, int(max(0.0, t_mid - tol) / eff_dt))
+        f_hi = min(len(ml_flat) - 2, int((t_mid + tol) / eff_dt))
         if f_hi > f_lo + 2:
-          best_f = int(t_mid / frame_dt)
+          best_f = int(t_mid / eff_dt)
           best_flux = -1.0
           for f in range(f_lo, f_hi + 1):
             l_mean = np.mean(ml_flat[max(0, f - 8):f], axis=0)
@@ -1388,7 +1432,7 @@ class ECAPASpectralDiarizer:
             if flux > best_flux:
               best_flux = flux
               best_f = f
-          snapped = best_f * frame_dt if best_flux > 0.3 else t_mid
+          snapped = best_f * eff_dt if best_flux > 0.3 else t_mid
         else:
           snapped = t_mid
       boundaries.append(max(boundaries[-1], min(max_t, snapped)))
@@ -1401,11 +1445,14 @@ class ECAPASpectralDiarizer:
       sample_rate: int = 16000,
       step_sec: Optional[float] = None,
   ) -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]:
-    """Runs overlapping 10s PyanNet windows for powerset diarization."""
-    if waveform.size == 0 or torch is None:
+    """Runs overlapping 10s FlaxSegment/PyanNet windows for powerset diar."""
+    if waveform.size == 0:
       return None
     seg_mod = self._ensure_segmentation_model()
     if seg_mod is None:
+      return None
+    is_onnx = bool(getattr(seg_mod, "is_onnx_runner", False))
+    if not is_onnx and torch is None:
       return None
 
     step_s = (
@@ -1424,33 +1471,82 @@ class ECAPASpectralDiarizer:
 
     argmax_list: List[np.ndarray] = []
     soft_list: List[np.ndarray] = []
-    with torch.no_grad():
-      for i0 in range(0, len(starts), self.batch_size):
-        batch_chunks: List[np.ndarray] = []
-        for s in starts[i0:i0 + self.batch_size]:
-          c = waveform[s:s + win_samp]
-          if len(c) < win_samp:
-            c = np.pad(c, (0, win_samp - len(c)))
-          batch_chunks.append(np.asarray(c, dtype=np.float32))
-        arr = np.stack(batch_chunks, axis=0)
-        b_t = torch.from_numpy(arr).to(self.device)
-        lp = seg_mod(b_t)
-        cls_arg = torch.argmax(lp, dim=-1).cpu().numpy().astype(np.uint8)
-        if hasattr(seg_mod, "to_multilabel"):
-          ml = seg_mod.to_multilabel(lp, soft=True).cpu().numpy()
+    scd_list: List[np.ndarray] = []
+    has_scd = hasattr(seg_mod, "forward_with_scd")
+    for i0 in range(0, len(starts), self.batch_size):
+      batch_chunks: List[np.ndarray] = []
+      for s in starts[i0:i0 + self.batch_size]:
+        c = waveform[s:s + win_samp]
+        if len(c) < win_samp:
+          c = np.pad(c, (0, win_samp - len(c)))
+        batch_chunks.append(np.asarray(c, dtype=np.float32))
+      arr = np.stack(batch_chunks, axis=0)
+      if is_onnx:
+        if has_scd:
+          lp_np, scd_l = seg_mod.forward_with_scd(arr)
+          scd_list.append(flaxsegment_backend.scd_logits_to_probs_np(scd_l))
         else:
-          ml = powerset_probs_to_multilabel(torch.exp(lp).cpu().numpy())
-        argmax_list.append(cls_arg)
-        soft_list.append(ml[:, ::2, :].astype(np.float32))
+          lp_np = seg_mod(arr)
+          if isinstance(lp_np, tuple):
+            lp_np = lp_np[0]
+        cls_arg = np.argmax(lp_np, axis=-1).astype(np.uint8)
+        ml = seg_mod.to_multilabel(lp_np, soft=True)
+      else:
+        with torch.no_grad():
+          b_t = torch.from_numpy(arr).to(self.device)
+          if has_scd:
+            lp, scd_l = seg_mod.forward_with_scd(b_t)
+            scd_np = (
+                scd_l.cpu().numpy()
+                if hasattr(scd_l, "cpu")
+                else np.asarray(scd_l, dtype=np.float32)
+            )
+            scd_list.append(flaxsegment_backend.scd_logits_to_probs_np(scd_np))
+          else:
+            lp = seg_mod(b_t)
+            if isinstance(lp, tuple):
+              lp = lp[0]
+          cls_arg = torch.argmax(lp, dim=-1).cpu().numpy().astype(np.uint8)
+          if hasattr(seg_mod, "to_multilabel"):
+            ml_t = seg_mod.to_multilabel(lp, soft=True)
+            ml = (
+                ml_t.cpu().numpy()
+                if hasattr(ml_t, "cpu")
+                else np.asarray(ml_t, dtype=np.float32)
+            )
+          else:
+            ml = powerset_probs_to_multilabel(torch.exp(lp).cpu().numpy())
+      argmax_list.append(cls_arg)
+      soft_list.append(np.asarray(ml[:, ::2, :], dtype=np.float32))
 
     chunk_starts = np.array(
         [s / float(sample_rate) for s in starts], dtype=np.float32
     )
-    return (
-        chunk_starts,
-        np.concatenate(argmax_list, axis=0),
-        np.concatenate(soft_list, axis=0),
-    )
+    all_argmax = np.concatenate(argmax_list, axis=0)
+    all_soft = np.concatenate(soft_list, axis=0)
+    n_seg_f = int(all_argmax.shape[1]) if all_argmax.ndim == 2 else 500
+    self._last_seg_frame_dt = 10.0 / float(max(1, n_seg_f))
+
+    if scd_list:
+      all_scd = np.concatenate(scd_list, axis=0)
+      scd_dt = 10.0 / float(max(1, all_scd.shape[1]))
+      dur_s = float(n_samp) / float(sample_rate)
+      tot_f = max(all_scd.shape[1], int(math.ceil(dur_s / scd_dt)) + 1)
+      s_num = np.zeros((tot_f,), dtype=np.float32)
+      s_den = np.zeros((tot_f,), dtype=np.float32)
+      for ci, cs_s in enumerate(chunk_starts):
+        f0 = int(round(float(cs_s) / scd_dt))
+        f1 = min(tot_f, f0 + all_scd.shape[1])
+        ln = f1 - f0
+        if ln > 0:
+          s_num[f0:f1] += all_scd[ci, :ln]
+          s_den[f0:f1] += 1.0
+      self.last_scd_probs = s_num / np.maximum(s_den, 1e-6)
+      self.last_scd_frame_dt = scd_dt
+    else:
+      self.last_scd_probs = None
+
+    return chunk_starts, all_argmax, all_soft
 
   def _encode_variable_tracks(
       self,

@@ -351,6 +351,24 @@ class WordSegment:
 
 
 @dataclasses.dataclass
+class SpeakerChangeEvent:
+  """A detected speaker-change (``<st>``) boundary between words or turns."""
+
+  time_sec: float
+  word_index: int
+  confidence: float = 1.0
+  source: str = "whisper_scd"
+
+  def to_dict(self) -> dict[str, Any]:
+    return {
+        "time_sec": round(float(self.time_sec), 3),
+        "word_index": int(self.word_index),
+        "confidence": round(float(self.confidence), 4),
+        "source": str(self.source),
+    }
+
+
+@dataclasses.dataclass
 class SpeakerTurn:
   """A contiguous speaker turn with start and end timestamps in seconds."""
 
@@ -432,6 +450,9 @@ class DiarizedTranscript:
   )
   word_timestamps_source: str = "asr"
   language: Optional[str] = None
+  scd_events: List[SpeakerChangeEvent] = dataclasses.field(
+      default_factory=list
+  )
 
   def word_list(self, preserve_punctuation: bool = False) -> List[str]:
     """Returns list of transcribed words (normalized by default)."""
@@ -822,6 +843,8 @@ class DiarizedTranscript:
     }
     if self.language is not None:
       out["language"] = self.language
+    if self.scd_events:
+      out["scd_events"] = [ev.to_dict() for ev in self.scd_events]
     return out
 
   def to_json(self, indent: int = 2) -> str:

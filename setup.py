@@ -1,4 +1,4 @@
-"""Package setup for diarizers v1.4.0."""
+"""Package setup for diarizers v2.0.0."""
 
 from setuptools import find_packages
 from setuptools import setup
@@ -27,6 +27,9 @@ EXTRAS_REQUIRE = {
         "scikit-learn>=1.2.0",
         "av>=12.0.0",
     ],
+    "onnx": [
+        "onnxruntime>=1.16.0",
+    ],
     "llm": [
         "llama-cpp-python>=0.2.80",
     ],
@@ -45,6 +48,7 @@ EXTRAS_REQUIRE = {
         "faster-whisper>=1.1.0",
         "qwen-asr>=0.0.6",
         "llama-cpp-python>=0.2.80",
+        "onnxruntime>=1.16.0",
         "scikit-learn>=1.2.0",
         "av>=12.0.0",
     ],
@@ -60,17 +64,17 @@ EXTRAS_REQUIRE = {
 
 setup(
     name="diarizers",
-    version="1.4.0",
+    version="2.0.0",
     description=(
-        "Unified Open-Source ASR, Forced Alignment, Speaker Diarization, "
-        "and DiarizationLM Post-Processing Pipeline"
+        "100% Apache-2.0 Open-Source ASR, FlaxSegment, Turn-to-Diarize, "
+        "Streaming Diarization, and DiarizationLM Pipeline"
     ),
     long_description=LONG_DESCRIPTION,
     long_description_content_type="text/markdown",
     keywords=(
-        "speech recognition, speaker diarization, forced alignment, "
-        "diarizationlm, der, jer, wder, whisper, faster-whisper, whisperx, "
-        "pyannote, qwen3, gemma"
+        "speech recognition, speaker diarization, flaxsegment, "
+        "turn-to-diarize, scdloss, streaming diarization, forced alignment, "
+        "diarizationlm, der, jer, wder, whisper, faster-whisper, whisperx"
     ),
     license="Apache-2.0",
     author="Kamil Akesbi, Quan Wang, Sanchit Gandhi",

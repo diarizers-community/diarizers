@@ -1,4 +1,4 @@
-"""Gradio 5.50.0 CPU end-to-end audio demo for Diarizers v1.4.0."""
+"""Gradio 5.50.0 CPU end-to-end audio demo for Diarizers v2.0.0."""
 
 from __future__ import annotations
 
@@ -23,31 +23,36 @@ import diarizers  # noqa: E402
 
 PROFILE_LABELS = {
     (
-        "fast — ECAPA + Gemma-4-E4B-v2 "
-        "(~7.6 GiB RAM, 2x faster, 4.13% WDER)"
+        "fast — FlaxSegment + ECAPA + Gemma-4-E4B-v2 "
+        "(~7.6 GiB RAM, 100% Apache-2.0)"
     ): "fast",
     (
-        "best-quality — FlaxSpeaker-XL-Diar + Qwen3-Align + Gemma-4-12B-v1 "
-        "(3.52% WDER, 22.82% Strict DER)"
+        "best-quality — FlaxSegment + FlaxSpeaker-XL-Diar + Qwen3-Align "
+        "+ Gemma-4-12B-v1"
     ): "best-quality",
     (
-        "max — FlaxSpeaker-XL-Diar + ECAPA + Qwen3-Align + Gemma-4-12B-v1 "
-        "(3.47% WDER, 22.85% Strict DER)"
+        "max — FlaxSegment + FlaxSpeaker-XL-Diar + ECAPA + Qwen3-Align "
+        "+ Gemma-4-12B-v1"
     ): "max",
     (
-        "balanced — ECAPA + Qwen3-Align + Gemma-4-12B-v1 "
-        "(15x faster encoder, 3.54% WDER, 23.12% Strict DER)"
+        "balanced — FlaxSegment + ECAPA + Qwen3-Align + Gemma-4-12B-v1"
     ): "balanced",
     (
-        "acoustic-only — ECAPA powerset_ward "
-        "(<2 GiB RAM, 23.19% Strict DER, no LLM)"
+        "acoustic-only — FlaxSegment + ECAPA powerset_ward "
+        "(<2 GiB RAM, no LLM)"
     ): "acoustic-only",
+    (
+        "turn-to-diarize — Whisper-SCD + FlaxSpeaker + Constrained Spectral"
+    ): "turn-to-diarize",
+    (
+        "streaming — Causal FlaxSegment + Online Centroids (<2 GiB RAM)"
+    ): "streaming",
 }
 DEFAULT_PROFILE_LABEL = next(iter(PROFILE_LABELS.keys()))
 
 RTTM_MODE_LABELS = {
-    "Hybrid (Overlap-Aware, Recommended — 22.85% Strict DER)": ("hybrid", True),
-    "Hybrid (Non-Overlapping — 7.27% NIST DER)": ("hybrid", False),
+    "Hybrid (Overlap-Aware, Recommended)": ("hybrid", True),
+    "Hybrid (Non-Overlapping)": ("hybrid", False),
     "Acoustic Stage 2 Only (Overlap-Aware)": ("acoustic", True),
     "Word-Level Turns Only": ("words", True),
 }
@@ -89,7 +94,7 @@ EXAMPLE_AUDIO_2 = os.path.join(
 _LOCK = threading.Lock()
 _ASR_CACHE: dict[str, diarizers.WhisperWordASR] = {}
 _ALIGNER_CACHE: dict[str, diarizers.Qwen3ForcedAligner] = {}
-_DIARIZER_CACHE: dict[str, diarizers.ECAPASpectralDiarizer] = {}
+_DIARIZER_CACHE: dict[str, object] = {}
 _ACTIVE_REFINER_REPO: Optional[str] = None
 _ACTIVE_REFINER: Optional[diarizers.DiarizationLMRefiner] = None
 
@@ -139,16 +144,29 @@ def _get_aligner(model_name: str) -> diarizers.Qwen3ForcedAligner:
 def _get_diarizer(
     profile_key: str,
     preset_label: str,
-) -> diarizers.ECAPASpectralDiarizer:
+) -> object:
   override = PRESET_LABELS.get(preset_label)
   prof = diarizers.resolve_pipeline_profile(profile_key)
   preset = override if override is not None else prof.diarization
-  if preset.name not in _DIARIZER_CACHE:
-    _DIARIZER_CACHE[preset.name] = diarizers.ECAPASpectralDiarizer(
-        preset=preset,
-        device="cpu",
-    )
-  return _DIARIZER_CACHE[preset.name]
+  cache_key = f"{preset.name}:{preset.diarization_mode}"
+  if cache_key not in _DIARIZER_CACHE:
+    if preset.diarization_mode == "turn_to_diarize":
+      _DIARIZER_CACHE[cache_key] = diarizers.TurnToDiarizeDiarizer(
+          preset=preset,
+          device="cpu",
+      )
+    elif preset.diarization_mode == "streaming":
+      _DIARIZER_CACHE[cache_key] = diarizers.StreamingDiarizer(
+          segmentation_model=preset.segmentation_model,
+          encoder_name=preset.encoder_name,
+          device="cpu",
+      )
+    else:
+      _DIARIZER_CACHE[cache_key] = diarizers.ECAPASpectralDiarizer(
+          preset=preset,
+          device="cpu",
+      )
+  return _DIARIZER_CACHE[cache_key]
 
 
 def _get_refiner(
@@ -256,10 +274,18 @@ def run_audio_pipeline(
 
     diarizer_backend = _get_diarizer(profile_key, preset_label)
     t1 = time.time()
+    diar_preset_name = getattr(
+        getattr(diarizer_backend, "preset", None), "name", profile_key
+    )
+    diar_mode_name = getattr(
+        getattr(diarizer_backend, "preset", None),
+        "diarization_mode",
+        profile_key,
+    )
     yield (
         f"[Stage 2/3] ASR finished in {t_asr:.1f}s "
-        f"({len(word_segments)} words). Running {diarizer_backend.preset.name}"
-        f" ({diarizer_backend.preset.diarization_mode})...",
+        f"({len(word_segments)} words). Running {diar_preset_name}"
+        f" ({diar_mode_name})...",
         "",
         "",
         "",
@@ -414,19 +440,19 @@ def run_audio_pipeline(
 
 
 def build_demo() -> gr.Blocks:
-  """Builds the Gradio Blocks interface for Diarizers v1.4.0."""
+  """Builds the Gradio Blocks interface for Diarizers v2.0.0."""
   with gr.Blocks(
-      title="Diarizers v1.4.0 — End-to-End Audio ASR + Diarization + LLM"
+      title="Diarizers v2.0.0 — 100% Apache-2.0 ASR + Diarization + LLM"
   ) as demo:
     gr.Markdown(
-        "# 🎙️ Diarizers v1.4.0 — End-to-End Open-Source ASR, Forced "
-        "Alignment, Speaker Diarization & DiarizationLM\n"
-        "> End-to-end multilingual Apache-2.0/MIT audio pipeline combining "
-        "**Whisper / Faster-Whisper ASR** (auto language detection + "
-        "preserved punctuation) + **`Qwen3-ForcedAligner-0.6B`** + "
-        "**`powerset_ward` (`pyannote/segmentation-3.0` + "
-        "[`FlaxSpeaker`](https://github.com/wq2012/FlaxSpeaker) "
-        "`univ_full_eres2conformer_xl_diar_adapt` / `ECAPA-TDNN`)** + "
+        "# 🎙️ Diarizers v2.0.0 — 100% Apache-2.0 Zero-Token ASR, "
+        "FlaxSegment, Turn-to-Diarize, Streaming & DiarizationLM\n"
+        "> End-to-end multilingual Apache-2.0 audio pipeline combining "
+        "**Whisper / Faster-Whisper / Whisper-SCD** + "
+        "**`Qwen3-ForcedAligner-0.6B`** + **`FlaxSegment`** (50 Hz zero-token "
+        "offline & causal segmentation) + "
+        "**[`FlaxSpeaker`](https://github.com/wq2012/FlaxSpeaker) / "
+        "`ECAPA-TDNN`** + **`Turn-to-Diarize`** / **`StreamingDiarizer`** + "
         "**[`DiarizationLM-Gemma-4-12B-v1`]"
         "(https://huggingface.co/diarizers-community/"
         "DiarizationLM-Gemma-4-12B-v1)** / "

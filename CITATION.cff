@@ -1,0 +1,146 @@
+cff-version: 1.2.0
+message: >-
+  If you use diarizers v2.0.0, FlaxSegment, ScdLoss, Turn-to-Diarize, or
+  DiarizationLM in your research, please cite the following works.
+title: "diarizers: 100% Apache-2.0 Open-Source ASR, Speaker Diarization, Streaming, and DiarizationLM"
+version: "2.0.0"
+date-released: "2026-12-31"
+license: Apache-2.0
+repository-code: "https://github.com/diarizers-community/diarizers"
+url: "https://github.com/diarizers-community/diarizers"
+authors:
+  - family-names: Akesbi
+    given-names: Kamil
+  - family-names: Wang
+    given-names: Quan
+  - family-names: Gandhi
+    given-names: Sanchit
+keywords:
+  - speaker diarization
+  - automatic speech recognition
+  - FlaxSegment
+  - FlaxSpeaker
+  - Turn-to-Diarize
+  - ScdLoss
+  - DiarizationLM
+  - streaming diarization
+  - Apache-2.0
+references:
+  - type: conference-paper
+    title: "DiarizationLM: Speaker Diarization Post-Processing with Large Language Models"
+    authors:
+      - family-names: Wang
+        given-names: Quan
+      - family-names: Huang
+        given-names: Yiling
+      - family-names: Zhao
+        given-names: Guanlong
+      - family-names: Clark
+        given-names: Evan
+      - family-names: Xia
+        given-names: Wei
+      - family-names: Liao
+        given-names: Hank
+    collection-title: "Proceedings of Interspeech"
+    year: 2024
+    identifiers:
+      - type: other
+        value: "arXiv:2401.03506"
+        description: "arXiv e-print"
+  - type: article
+    title: "FlaxSpeaker: An Open-Source Speaker Verification Framework in JAX and Flax"
+    authors:
+      - family-names: Wang
+        given-names: Quan
+    journal: "arXiv preprint arXiv:2612.45261"
+    year: 2026
+    identifiers:
+      - type: other
+        value: "arXiv:2612.45261"
+        description: "arXiv e-print"
+  - type: conference-paper
+    title: "Turn-to-Diarize: Online Speaker Diarization Constrained by Transformer Transducer Speaker Turn Detection"
+    authors:
+      - family-names: Xia
+        given-names: Wei
+      - family-names: Lu
+        given-names: Han
+      - family-names: Wang
+        given-names: Quan
+      - family-names: Tripathi
+        given-names: Anshuman
+      - family-names: Huang
+        given-names: Yiling
+      - family-names: Lopez Moreno
+        given-names: Ignacio
+      - family-names: Sak
+        given-names: Hasim
+    collection-title: "Proceedings of the IEEE International Conference on Acoustics, Speech and Signal Processing (ICASSP)"
+    year: 2022
+    identifiers:
+      - type: other
+        value: "arXiv:2109.11641"
+        description: "arXiv e-print"
+  - type: conference-paper
+    title: "Augmenting Transformer-Transducer Based Speaker Change Detection With Token-Level Training Loss"
+    authors:
+      - family-names: Zhao
+        given-names: Guanlong
+      - family-names: Wang
+        given-names: Quan
+      - family-names: Lu
+        given-names: Han
+      - family-names: Huang
+        given-names: Yiling
+      - family-names: Lopez Moreno
+        given-names: Ignacio
+    collection-title: "Proceedings of the IEEE International Conference on Acoustics, Speech and Signal Processing (ICASSP)"
+    year: 2023
+    identifiers:
+      - type: other
+        value: "arXiv:2211.06482"
+        description: "arXiv e-print"
+  - type: conference-paper
+    title: "USM-SCD: Multilingual Speaker Change Detection Based on Large Pretrained Foundation Models"
+    authors:
+      - family-names: Zhao
+        given-names: Guanlong
+      - family-names: Wang
+        given-names: Yongqiang
+      - family-names: Pelecanos
+        given-names: Jason
+      - family-names: Zhang
+        given-names: Yu
+      - family-names: Liao
+        given-names: Hank
+      - family-names: Huang
+        given-names: Yiling
+      - family-names: Lu
+        given-names: Han
+      - family-names: Wang
+        given-names: Quan
+    collection-title: "Proceedings of the IEEE International Conference on Acoustics, Speech and Signal Processing (ICASSP)"
+    year: 2024
+    identifiers:
+      - type: other
+        value: "arXiv:2309.08023"
+        description: "arXiv e-print"
+  - type: conference-paper
+    title: "Speaker Diarization with LSTM"
+    authors:
+      - family-names: Wang
+        given-names: Quan
+      - family-names: Downey
+        given-names: Carlton
+      - family-names: Wan
+        given-names: Li
+      - family-names: Mansfield
+        given-names: Philip Andrew
+      - family-names: Lopez Moreno
+        given-names: Ignacio
+    collection-title: "Proceedings of the IEEE International Conference on Acoustics, Speech and Signal Processing (ICASSP)"
+    year: 2018
+    identifiers:
+      - type: other
+        value: "arXiv:1710.10468"
+        description: "arXiv e-print"

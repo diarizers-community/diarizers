@@ -2,16 +2,21 @@
 
 import argparse
 import dataclasses
+import importlib.metadata
+import importlib.util
 import json
 import os
+import platform
+import shutil
 import sys
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from diarizers import adapters
 from diarizers import configs
 from diarizers import dataprep
 from diarizers import evaluation
 from diarizers import export
+from diarizers import flaxsegment_backend
 from diarizers import llm
 from diarizers import pipeline
 from diarizers import train
@@ -34,7 +39,201 @@ _PRESET_MAP = {
     "flaxspeaker-large": configs.FLAXSPEAKER_LARGE_PRESET,
     "flaxspeaker-v2": configs.FLAXSPEAKER_V2_PRESET,
     "flaxspeaker-xl": configs.FLAXSPEAKER_XL_PRESET,
+    "turn-to-diarize": configs.TURN_TO_DIARIZE_PRESET,
+    "streaming": configs.FLAXSEGMENT_CAUSAL_PRESET,
 }
+
+
+def _probe_module(mod_name: str, dist_name: Optional[str] = None) -> Dict[
+    str, Any
+]:
+  """Probes whether a Python module is installed and retrieves its version."""
+  try:
+    spec = importlib.util.find_spec(mod_name)
+  except (ModuleNotFoundError, ValueError):
+    spec = None
+  if spec is None:
+    return {"installed": False, "version": None}
+  ver: Optional[str] = None
+  for cand in (dist_name or mod_name, mod_name.replace("_", "-")):
+    try:
+      ver = importlib.metadata.version(cand)
+      break
+    except Exception:
+      continue
+  return {"installed": True, "version": ver}
+
+
+def run_doctor() -> Dict[str, Any]:
+  """Collects environment, acceleration, and zero-token Apache-2.0 checks."""
+  import diarizers
+
+  core_specs = [
+      ("numpy", "numpy"),
+      ("scipy", "scipy"),
+      ("torch", "torch"),
+      ("safetensors", "safetensors"),
+      ("transformers", "transformers"),
+      ("huggingface_hub", "huggingface-hub"),
+      ("soundfile", "soundfile"),
+  ]
+  optional_specs = [
+      ("onnxruntime", "onnxruntime"),
+      ("faster_whisper", "faster-whisper"),
+      ("qwen_asr", "qwen-asr"),
+      ("llama_cpp", "llama-cpp-python"),
+      ("av", "av"),
+      ("sklearn", "scikit-learn"),
+      ("bitsandbytes", "bitsandbytes"),
+      ("pyannote.core", "pyannote.core"),
+  ]
+
+  core_pkgs = {m: _probe_module(m, d) for m, d in core_specs}
+  opt_pkgs = {m: _probe_module(m, d) for m, d in optional_specs}
+
+  cuda_avail = False
+  cuda_devices: List[str] = []
+  mps_avail = False
+  if core_pkgs["torch"]["installed"]:
+    try:
+      import torch
+
+      cuda_avail = bool(torch.cuda.is_available())
+      if cuda_avail:
+        cuda_devices = [
+            torch.cuda.get_device_name(i)
+            for i in range(torch.cuda.device_count())
+        ]
+      mps_mod = getattr(torch.backends, "mps", None)
+      mps_avail = bool(mps_mod is not None and mps_mod.is_available())
+    except Exception:
+      pass
+
+  ort_providers: List[str] = []
+  if opt_pkgs["onnxruntime"]["installed"]:
+    try:
+      import onnxruntime as ort
+
+      ort_providers = list(ort.get_available_providers())
+    except Exception:
+      pass
+
+  ffmpeg_path = shutil.which("ffmpeg")
+  audiocpp_path = os.environ.get("DIARIZERS_AUDIOCPP_CLI") or shutil.which(
+      "audiocpp_cli"
+  )
+  default_seg = configs.DEFAULT_SEGMENTATION_MODEL
+  is_apache_default = flaxsegment_backend.is_flaxsegment_model_id(default_seg)
+  hf_token_set = bool(
+      os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
+  )
+  model_dir = os.environ.get("DIARIZERS_MODEL_DIR", "/tmp/diarizers_models")
+
+  core_ready = all(
+      core_pkgs[m]["installed"] for m in ("numpy", "scipy", "safetensors")
+  ) and (
+      core_pkgs["torch"]["installed"] or opt_pkgs["onnxruntime"]["installed"]
+  )
+  recommendations: List[str] = []
+  if not opt_pkgs["onnxruntime"]["installed"]:
+    recommendations.append(
+        'Install ONNX acceleration for FlaxSegment: `pip install '
+        '"diarizers[onnx]"`'
+    )
+  if not opt_pkgs["faster_whisper"]["installed"]:
+    recommendations.append(
+        'Install 4-8x faster Whisper ASR: `pip install "diarizers[fast-asr]"`'
+    )
+  if not opt_pkgs["llama_cpp"]["installed"]:
+    recommendations.append(
+        'Install CPU/GPU GGUF DiarizationLM: `pip install "diarizers[llm]"`'
+    )
+  if not ffmpeg_path and not opt_pkgs["av"]["installed"]:
+    recommendations.append(
+        "Install `ffmpeg` or `pip install av` for MP3/M4A/MP4/WEBM decoding"
+    )
+
+  return {
+      "diarizers_version": diarizers.__version__,
+      "python_version": platform.python_version(),
+      "platform": platform.platform(),
+      "cpu_count": os.cpu_count() or 1,
+      "default_segmentation_model": default_seg,
+      "apache2_zero_token_ready": bool(is_apache_default and core_ready),
+      "zero_token_default_segmentation": is_apache_default,
+      "hf_token_configured": hf_token_set,
+      "model_cache_dir": model_dir,
+      "acceleration": {
+          "cuda_available": cuda_avail,
+          "cuda_devices": cuda_devices,
+          "mps_available": mps_avail,
+          "onnxruntime_providers": ort_providers,
+      },
+      "binaries": {
+          "ffmpeg": ffmpeg_path,
+          "audiocpp_cli": audiocpp_path,
+      },
+      "core_packages": core_pkgs,
+      "optional_packages": opt_pkgs,
+      "recommendations": recommendations,
+  }
+
+
+def _cmd_doctor(args: argparse.Namespace) -> None:
+  """Prints actionable environment and Apache-2.0 zero-token diagnostics."""
+  report = run_doctor()
+  if getattr(args, "json_output", False):
+    print(json.dumps(report, indent=2))
+    return
+
+  print(
+      f"Diarizers v{report['diarizers_version']} Doctor "
+      f"(Python {report['python_version']} | {report['cpu_count']} CPUs)"
+  )
+  seg_status = (
+      "OK (100% Apache-2.0, zero HF token required)"
+      if report["apache2_zero_token_ready"]
+      else "INCOMPLETE (install torch or onnxruntime)"
+  )
+  print(
+      f"  Zero-token Apache-2.0 default: {seg_status}\n"
+      f"  Default segmentation model:    "
+      f"{report['default_segmentation_model']}"
+  )
+  acc = report["acceleration"]
+  gpu_str = (
+      ", ".join(acc["cuda_devices"])
+      if acc["cuda_available"]
+      else ("Apple MPS" if acc["mps_available"] else "CPU only")
+  )
+  ort_str = (
+      ", ".join(acc["onnxruntime_providers"])
+      if acc["onnxruntime_providers"]
+      else "not installed"
+  )
+  print(f"  Compute acceleration:          {gpu_str}")
+  print(f"  ONNX Runtime providers:        {ort_str}")
+  print(
+      f"  Media decoders (ffmpeg/av):    "
+      f"ffmpeg={'OK' if report['binaries']['ffmpeg'] else 'missing'}, "
+      f"av={'OK' if report['optional_packages']['av']['installed'] else 'no'}"
+  )
+  print("  Core backends:")
+  for name, info in report["core_packages"].items():
+    mark = f"OK ({info['version'] or 'installed'})" if info["installed"] else (
+        "MISSING"
+    )
+    print(f"    - {name}: {mark}")
+  print("  Optional backends:")
+  for name, info in report["optional_packages"].items():
+    mark = f"OK ({info['version'] or 'installed'})" if info["installed"] else (
+        "not installed"
+    )
+    print(f"    - {name}: {mark}")
+  if report["recommendations"]:
+    print("  Recommendations:")
+    for rec in report["recommendations"]:
+      print(f"    * {rec}")
 
 
 def _cmd_prepare_data(args: argparse.Namespace) -> None:
@@ -616,8 +815,8 @@ def main(argv: Optional[List[str]] = None) -> None:
         choices=sorted(configs.PIPELINE_PROFILE_ALIASES.keys()),
         help=(
             "High-level quality/speed profile: best-quality (default), "
-            "max (dual-encoder fusion), balanced (ECAPA + 12B-v1), "
-            "fast (E4B-v2), or acoustic-only"
+            "max, balanced, fast, acoustic-only, turn-to-diarize, or "
+            "streaming"
         ),
     )
     p_inf.add_argument(
@@ -638,22 +837,28 @@ def main(argv: Optional[List[str]] = None) -> None:
         "--diarization-mode",
         dest="diarization_mode",
         default=None,
-        choices=["powerset_ward", "sliding_spectral"],
+        choices=[
+            "powerset_ward",
+            "sliding_spectral",
+            "turn_to_diarize",
+            "streaming",
+        ],
         help="Acoustic clustering engine mode",
     )
     p_inf.add_argument(
         "--asr_model",
         "--asr-model",
         dest="asr_model",
-        default="openai/whisper-large-v3-turbo",
+        default="",
+        help="Optional ASR model override (defaults to profile ASR model)",
     )
     p_inf.add_argument(
         "--asr_backend",
         "--asr-backend",
         dest="asr_backend",
         default="auto",
-        choices=["auto", "transformers", "faster-whisper"],
-        help="ASR backend engine (auto prefers faster-whisper if installed)",
+        choices=["auto", "transformers", "faster-whisper", "whisper-scd"],
+        help="ASR backend engine (auto prefers faster-whisper or whisper-scd)",
     )
     p_inf.add_argument(
         "--word_aligner",
@@ -708,7 +913,11 @@ def main(argv: Optional[List[str]] = None) -> None:
         "--segmentation_model",
         "--segmentation-model",
         dest="segmentation_model",
-        default="pyannote/segmentation-3.0",
+        default="default",
+        help=(
+            "Segmentation model ID/path ('default' uses Apache-2.0 "
+            "FlaxSegment; 'pyannote/segmentation-3.0' for legacy baseline)"
+        ),
     )
     p_inf.add_argument(
         "--llm_model", "--llm-model", dest="llm_model", default=None
@@ -943,6 +1152,18 @@ def main(argv: Optional[List[str]] = None) -> None:
       default="./llama.cpp",
   )
   p_exp.set_defaults(func=_cmd_export)
+
+  p_doc = sub.add_parser(
+      "doctor",
+      help="Check backends, hardware acceleration, and Apache-2.0 readiness",
+  )
+  p_doc.add_argument(
+      "--json",
+      dest="json_output",
+      action="store_true",
+      help="Output diagnostic report as JSON",
+  )
+  p_doc.set_defaults(func=_cmd_doctor)
 
   parsed = parser.parse_args(argv if argv is not None else sys.argv[1:])
   parsed.func(parsed)

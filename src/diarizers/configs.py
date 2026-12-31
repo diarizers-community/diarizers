@@ -41,8 +41,19 @@ class PromptConfig:
 
 
 DEFAULT_ASR_MODEL = "openai/whisper-large-v3-turbo"
+DEFAULT_WHISPER_SCD_MODEL = "diarizers-community/whisper-large-v3-turbo-scd"
 DEFAULT_FORCED_ALIGNER_MODEL = "Qwen/Qwen3-ForcedAligner-0.6B"
-DEFAULT_SEGMENTATION_MODEL = "pyannote/segmentation-3.0"
+DEFAULT_FLAXSEGMENT_MODEL = (
+    "diarizers-community/flaxsegment-fbank-conformer-base"
+)
+DEFAULT_FLAXSEGMENT_SMALL_MODEL = (
+    "diarizers-community/flaxsegment-fbank-conformer-small"
+)
+DEFAULT_FLAXSEGMENT_CAUSAL_MODEL = (
+    "diarizers-community/flaxsegment-fbank-conformer-causal"
+)
+LEGACY_PYANNOTE_SEGMENTATION_MODEL = "pyannote/segmentation-3.0"
+DEFAULT_SEGMENTATION_MODEL = DEFAULT_FLAXSEGMENT_MODEL
 DEFAULT_ECAPA_MODEL = "speechbrain/spkrec-ecapa-voxceleb"
 DEFAULT_FLAXSPEAKER_LARGE_MODEL = "wq2012/univ_full_eres2conformer_large"
 DEFAULT_FLAXSPEAKER_V2_MODEL = "wq2012/univ_full_eres2conformer_v2_large"
@@ -139,7 +150,7 @@ DEFAULT_PROMPT_CONFIG = PromptConfig()
 
 FISHER_TELEPHONY_PRESET = DiarizationPreset(
     name="fisher_telephony_2spk",
-    segmentation_model="pyannote/segmentation-3.0",
+    segmentation_model=DEFAULT_SEGMENTATION_MODEL,
     encoder_name="speechbrain/spkrec-ecapa-voxceleb",
     window_frames=120,
     step_frames=40,
@@ -152,7 +163,7 @@ FISHER_TELEPHONY_PRESET = DiarizationPreset(
 
 CALLHOME_TELEPHONY_PRESET = DiarizationPreset(
     name="callhome_telephony_auto",
-    segmentation_model="pyannote/segmentation-3.0",
+    segmentation_model=DEFAULT_SEGMENTATION_MODEL,
     encoder_name="speechbrain/spkrec-ecapa-voxceleb",
     window_frames=120,
     step_frames=40,
@@ -165,7 +176,7 @@ CALLHOME_TELEPHONY_PRESET = DiarizationPreset(
 
 AMI_MEETING_PRESET = DiarizationPreset(
     name="ami_meeting_auto",
-    segmentation_model="pyannote/segmentation-3.0",
+    segmentation_model=DEFAULT_SEGMENTATION_MODEL,
     encoder_name="speechbrain/spkrec-ecapa-voxceleb",
     window_frames=200,
     step_frames=100,
@@ -178,7 +189,7 @@ AMI_MEETING_PRESET = DiarizationPreset(
 
 MEETING_MULTISPK_PRESET = DiarizationPreset(
     name="meeting_multispk_auto",
-    segmentation_model="pyannote/segmentation-3.0",
+    segmentation_model=DEFAULT_SEGMENTATION_MODEL,
     encoder_name="speechbrain/spkrec-ecapa-voxceleb",
     window_frames=200,
     step_frames=100,
@@ -192,7 +203,7 @@ MEETING_MULTISPK_PRESET = DiarizationPreset(
 
 FLAXSPEAKER_LARGE_PRESET = DiarizationPreset(
     name="flaxspeaker_large_auto",
-    segmentation_model="pyannote/segmentation-3.0",
+    segmentation_model=DEFAULT_SEGMENTATION_MODEL,
     encoder_name=DEFAULT_FLAXSPEAKER_LARGE_MODEL,
     window_frames=200,
     step_frames=100,
@@ -209,7 +220,7 @@ FLAXSPEAKER_LARGE_PRESET = DiarizationPreset(
 
 FLAXSPEAKER_V2_PRESET = DiarizationPreset(
     name="flaxspeaker_v2_large_auto",
-    segmentation_model="pyannote/segmentation-3.0",
+    segmentation_model=DEFAULT_SEGMENTATION_MODEL,
     encoder_name=DEFAULT_FLAXSPEAKER_V2_MODEL,
     window_frames=200,
     step_frames=100,
@@ -226,7 +237,7 @@ FLAXSPEAKER_V2_PRESET = DiarizationPreset(
 
 FLAXSPEAKER_XL_PRESET = DiarizationPreset(
     name="flaxspeaker_xl_auto",
-    segmentation_model="pyannote/segmentation-3.0",
+    segmentation_model=DEFAULT_SEGMENTATION_MODEL,
     encoder_name=DEFAULT_FLAXSPEAKER_XL_MODEL,
     window_frames=200,
     step_frames=100,
@@ -244,7 +255,7 @@ FLAXSPEAKER_XL_PRESET = DiarizationPreset(
 
 FLAXSPEAKER_V2_DIAR_PRESET = DiarizationPreset(
     name="flaxspeaker_v2_diar_auto",
-    segmentation_model="pyannote/segmentation-3.0",
+    segmentation_model=DEFAULT_SEGMENTATION_MODEL,
     encoder_name=DEFAULT_FLAXSPEAKER_V2_DIAR_MODEL,
     window_frames=200,
     step_frames=100,
@@ -262,7 +273,7 @@ FLAXSPEAKER_V2_DIAR_PRESET = DiarizationPreset(
 
 FLAXSPEAKER_XL_DIAR_PRESET = DiarizationPreset(
     name="flaxspeaker_xl_diar_auto",
-    segmentation_model="pyannote/segmentation-3.0",
+    segmentation_model=DEFAULT_SEGMENTATION_MODEL,
     encoder_name=DEFAULT_FLAXSPEAKER_XL_DIAR_MODEL,
     window_frames=200,
     step_frames=100,
@@ -280,7 +291,7 @@ FLAXSPEAKER_XL_DIAR_PRESET = DiarizationPreset(
 
 FLAXSPEAKER_DIAR_ECAPA_FUSION_PRESET = DiarizationPreset(
     name="flaxspeaker_diar_ecapa_fusion_auto",
-    segmentation_model="pyannote/segmentation-3.0",
+    segmentation_model=DEFAULT_SEGMENTATION_MODEL,
     encoder_name=DEFAULT_FLAXSPEAKER_XL_DIAR_MODEL,
     window_frames=200,
     step_frames=100,
@@ -300,7 +311,7 @@ FLAXSPEAKER_DIAR_ECAPA_FUSION_PRESET = DiarizationPreset(
 
 UNIVERSAL_AUTO_PRESET = DiarizationPreset(
     name="universal_auto",
-    segmentation_model="pyannote/segmentation-3.0",
+    segmentation_model=DEFAULT_SEGMENTATION_MODEL,
     encoder_name=DEFAULT_ECAPA_MODEL,
     window_frames=200,
     step_frames=100,
@@ -313,6 +324,33 @@ UNIVERSAL_AUTO_PRESET = DiarizationPreset(
     balanced_centering_beta=1.0,
     chunk_window_weight="uniform",
     prob_smooth_sec=0.25,
+)
+
+TURN_TO_DIARIZE_PRESET = DiarizationPreset(
+    name="turn_to_diarize_auto",
+    segmentation_model=DEFAULT_SEGMENTATION_MODEL,
+    encoder_name=DEFAULT_FLAXSPEAKER_XL_DIAR_MODEL,
+    window_frames=200,
+    step_frames=100,
+    min_clusters=1,
+    max_clusters=10,
+    p_percentile=0.70,
+    gaussian_blur_sigma=1.0,
+    eigen_threshold=0.45,
+    diarization_mode="turn_to_diarize",
+    flaxspeaker_cmvn_mode="segment",
+)
+
+FLAXSEGMENT_CAUSAL_PRESET = DiarizationPreset(
+    name="flaxsegment_causal_streaming",
+    segmentation_model=DEFAULT_FLAXSEGMENT_CAUSAL_MODEL,
+    encoder_name=DEFAULT_ECAPA_MODEL,
+    window_frames=120,
+    step_frames=40,
+    min_clusters=1,
+    max_clusters=8,
+    diarization_mode="streaming",
+    ward_merge_threshold=0.65,
 )
 
 
@@ -345,9 +383,9 @@ BEST_QUALITY_PROFILE = PipelineProfile(
     use_locality_gate=True,
     word_aligner=DEFAULT_FORCED_ALIGNER_MODEL,
     description=(
-        "Best single-encoder accuracy (3.52% micro / 4.71% macro WDER, "
-        "22.82% Strict / 7.84% NIST DER): FlaxSpeaker-XL-Diar-Adapt + "
-        "Qwen3-ForcedAligner-0.6B + Gemma-4-12B-v1."
+        "Default 100% Apache-2.0 zero-token single-encoder pipeline: "
+        "FlaxSegment + FlaxSpeaker-XL-Diar-Adapt + Qwen3-ForcedAligner-0.6B + "
+        "DiarizationLM-Gemma-4-12B-v1."
     ),
 )
 
@@ -359,9 +397,9 @@ MAX_PROFILE = PipelineProfile(
     use_locality_gate=True,
     word_aligner=DEFAULT_FORCED_ALIGNER_MODEL,
     description=(
-        "Maximum SOTA dual-encoder accuracy (3.47% micro / 4.69% macro WDER, "
-        "22.85% Strict / 7.79% NIST DER): FlaxSpeaker-XL-Diar-Adapt + ECAPA "
-        "fusion + Qwen3-ForcedAligner-0.6B + Gemma-4-12B-v1."
+        "Maximum dual-encoder Apache-2.0 pipeline: FlaxSegment + "
+        "FlaxSpeaker-XL-Diar-Adapt + ECAPA fusion + Qwen3-ForcedAligner-0.6B "
+        "+ DiarizationLM-Gemma-4-12B-v1."
     ),
 )
 
@@ -373,9 +411,9 @@ BALANCED_PROFILE = PipelineProfile(
     use_locality_gate=True,
     word_aligner=DEFAULT_FORCED_ALIGNER_MODEL,
     description=(
-        "15x faster CPU speaker encoder + aligner + 12B LLM (3.54% micro / "
-        "4.77% macro WDER, 23.12% Strict DER): ECAPA powerset_ward + "
-        "Qwen3-ForcedAligner-0.6B + Gemma-4-12B-v1."
+        "Fast CPU speaker encoder + aligner + 12B LLM (100% Apache-2.0): "
+        "FlaxSegment + ECAPA powerset_ward + Qwen3-ForcedAligner-0.6B + "
+        "DiarizationLM-Gemma-4-12B-v1."
     ),
 )
 
@@ -387,7 +425,7 @@ FAST_PROFILE = PipelineProfile(
     use_locality_gate=True,
     word_aligner=None,
     description=(
-        "2x faster LLM & ~50% lower RAM (~7.6 GiB GGUF, 4.13% micro WDER): "
+        "Compact Apache-2.0 pipeline for 16 GiB RAM machines: FlaxSegment + "
         "ECAPA powerset_ward + DiarizationLM-Gemma-4-E4B-v2."
     ),
 )
@@ -400,9 +438,34 @@ ACOUSTIC_ONLY_PROFILE = PipelineProfile(
     use_locality_gate=True,
     word_aligner=None,
     description=(
-        "Lightweight acoustic powerset_ward diarization without LLM "
-        "(5.65% micro / 6.96% macro WDER, 23.19% Strict / 8.03% NIST DER, "
-        "<2 GiB RAM)."
+        "Lightweight 100% Apache-2.0 zero-token acoustic powerset_ward "
+        "diarization without LLM (FlaxSegment + ECAPA-TDNN, <2 GiB RAM)."
+    ),
+)
+
+TURN_TO_DIARIZE_PROFILE = PipelineProfile(
+    name="turn-to-diarize",
+    asr_model=DEFAULT_WHISPER_SCD_MODEL,
+    diarization=TURN_TO_DIARIZE_PRESET,
+    llm_model_or_path=None,
+    use_locality_gate=True,
+    word_aligner=None,
+    description=(
+        "Fast joint Whisper-SCD (<st> turn detection) + FlaxSpeaker per-turn "
+        "embeddings + adjacent-turn cannot-link SpectralClusterer."
+    ),
+)
+
+STREAMING_PROFILE = PipelineProfile(
+    name="streaming",
+    asr_model=DEFAULT_ASR_MODEL,
+    diarization=FLAXSEGMENT_CAUSAL_PRESET,
+    llm_model_or_path=None,
+    use_locality_gate=True,
+    word_aligner=None,
+    description=(
+        "Low-latency online streaming diarization using strictly causal "
+        "FlaxSegment (fbank_conformer_causal) + incremental speaker centroids."
     ),
 )
 
@@ -412,6 +475,8 @@ PIPELINE_PROFILES = {
     "balanced": BALANCED_PROFILE,
     "fast": FAST_PROFILE,
     "acoustic-only": ACOUSTIC_ONLY_PROFILE,
+    "turn-to-diarize": TURN_TO_DIARIZE_PROFILE,
+    "streaming": STREAMING_PROFILE,
 }
 
 PIPELINE_PROFILE_ALIASES = {
@@ -438,6 +503,14 @@ PIPELINE_PROFILE_ALIASES = {
     "no-llm": "acoustic-only",
     "realtime": "acoustic-only",
     "acoustic": "acoustic-only",
+    "turn-to-diarize": "turn-to-diarize",
+    "t2d": "turn-to-diarize",
+    "whisper-scd": "turn-to-diarize",
+    "scd": "turn-to-diarize",
+    "streaming": "streaming",
+    "online": "streaming",
+    "live": "streaming",
+    "causal": "streaming",
 }
 
 

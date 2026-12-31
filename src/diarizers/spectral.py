@@ -1,5 +1,6 @@
 """Clean-room Apache-2.0 Spectral Clustering engine for Speaker Diarization."""
 
+from collections.abc import Sequence
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -16,6 +17,98 @@ def compute_cosine_affinity(embeddings: np.ndarray) -> np.ndarray:
   normed = embeddings / norms
   sim = np.matmul(normed, normed.T)
   return np.clip(0.5 * (sim + 1.0), 0.0, 1.0)
+
+
+def apply_cannot_link_constraints(
+    affinity: np.ndarray,
+    cannot_link_pairs: Optional[Sequence[Tuple[int, int]]] = None,
+    penalty: float = 0.0,
+) -> np.ndarray:
+  """Enforces symmetric cannot-link weights ``W[i, j] = W[j, i] = penalty``."""
+  mat = np.copy(affinity).astype(np.float64)
+  if not cannot_link_pairs or mat.ndim != 2:
+    return mat
+  n = mat.shape[0]
+  pen = max(0.0, float(penalty))
+  for pair in cannot_link_pairs:
+    i, j = int(pair[0]), int(pair[1])
+    if 0 <= i < n and 0 <= j < n and i != j:
+      mat[i, j] = min(mat[i, j], pen)
+      mat[j, i] = min(mat[j, i], pen)
+  return mat
+
+
+def enforce_cannot_link_labels(
+    embeddings: np.ndarray,
+    labels: np.ndarray,
+    cannot_link_pairs: Optional[Sequence[Tuple[int, int]]] = None,
+    max_iters: int = 10,
+) -> np.ndarray:
+  """Resolves cannot-link violations using constrained cosine reassignment.
+
+  Implements Turn-to-Diarize greedy constrained repair: whenever two nodes
+  ``(i, j)`` linked by a cannot-link constraint share a cluster label and
+  ``K >= 2``, moves the node with smaller margin to its next-best centroid
+  that does not conflict with its cannot-link neighbors.
+  """
+  out = np.asarray(labels, dtype=np.int32).copy()
+  n = out.shape[0]
+  if not cannot_link_pairs or n <= 1:
+    return out
+  uniq = sorted(set(out.tolist()))
+  k_cnt = len(uniq)
+  if k_cnt <= 1:
+    return out
+
+  adj: Dict[int, set] = {idx: set() for idx in range(n)}
+  for pair in cannot_link_pairs:
+    i, j = int(pair[0]), int(pair[1])
+    if 0 <= i < n and 0 <= j < n and i != j:
+      adj[i].add(j)
+      adj[j].add(i)
+
+  embs_n = l2_normalize_rows(embeddings)
+  for _ in range(max(1, int(max_iters))):
+    cents, uniq_k = compute_weighted_centroids(embs_n, out)
+    if len(uniq_k) <= 1:
+      break
+    k_to_pos = {k_id: pos for pos, k_id in enumerate(uniq_k)}
+    sim = embs_n @ cents.T
+    changed = False
+    for i in range(n):
+      if not adj[i]:
+        continue
+      cur_k = int(out[i])
+      conflicts = [j for j in adj[i] if int(out[j]) == cur_k]
+      if not conflicts:
+        continue
+      # Prefer moving whichever side has lower margin over second-best cluster.
+      order_i = np.argsort(-sim[i])
+      margin_i = float(sim[i, order_i[0]] - sim[i, order_i[1]])
+      for j in conflicts:
+        if int(out[j]) != int(out[i]):
+          continue
+        order_j = np.argsort(-sim[j])
+        margin_j = float(sim[j, order_j[0]] - sim[j, order_j[1]])
+        move_node = i if margin_i <= margin_j else j
+        blocked = {int(out[nbr]) for nbr in adj[move_node]}
+        cur_pos = k_to_pos.get(int(out[move_node]), 0)
+        cand_order = np.argsort(-sim[move_node])
+        chosen = None
+        for c_pos in cand_order:
+          c_lbl = uniq_k[int(c_pos)]
+          if c_lbl not in blocked:
+            chosen = c_lbl
+            break
+        if chosen is not None and chosen != int(out[move_node]):
+          out[move_node] = int(chosen)
+          changed = True
+        elif len(cand_order) > 1 and int(cand_order[0]) == cur_pos:
+          out[move_node] = int(uniq_k[int(cand_order[1])])
+          changed = True
+    if not changed:
+      break
+  return out
 
 
 def refine_affinity_matrix(
@@ -148,8 +241,10 @@ class SpectralClusterer:
       self,
       embeddings: np.ndarray,
       num_clusters: Optional[int] = None,
+      cannot_link_pairs: Optional[Sequence[Tuple[int, int]]] = None,
+      cannot_link_penalty: float = 0.0,
   ) -> np.ndarray:
-    """Predicts 0-indexed cluster labels for each row in embeddings."""
+    """Predicts 0-indexed cluster labels, optionally with cannot-link pairs."""
     n = embeddings.shape[0]
     if n == 0:
       return np.array([], dtype=np.int32)
@@ -158,6 +253,8 @@ class SpectralClusterer:
 
     min_k = num_clusters if num_clusters is not None else self.min_clusters
     max_k = num_clusters if num_clusters is not None else self.max_clusters
+    if cannot_link_pairs and num_clusters is None and n >= 2:
+      min_k = max(min_k, 2)
     min_k = min(max(1, min_k), n)
     max_k = min(max(min_k, max_k), n)
 
@@ -167,6 +264,12 @@ class SpectralClusterer:
         gaussian_blur_sigma=self.gaussian_blur_sigma,
         p_percentile=self.p_percentile,
     )
+    if cannot_link_pairs:
+      w_mat = apply_cannot_link_constraints(
+          w_mat,
+          cannot_link_pairs=cannot_link_pairs,
+          penalty=cannot_link_penalty,
+      )
 
     d_inv_sqrt = 1.0 / np.sqrt(np.maximum(np.sum(w_mat, axis=1), 1e-12))
     laplacian = np.eye(n) - (d_inv_sqrt[:, None] * w_mat * d_inv_sqrt[None, :])
@@ -184,7 +287,12 @@ class SpectralClusterer:
         np.linalg.norm(spectral_embs, axis=1, keepdims=True), 1e-12
     )
     spectral_embs = spectral_embs / norms
-    return _cosine_kmeans(spectral_embs, n_clusters=k_opt)
+    labels = _cosine_kmeans(spectral_embs, n_clusters=k_opt)
+    if cannot_link_pairs and k_opt >= 2:
+      labels = enforce_cannot_link_labels(
+          embeddings, labels, cannot_link_pairs=cannot_link_pairs
+      )
+    return labels
 
 
 def l2_normalize_rows(embeddings: np.ndarray) -> np.ndarray:

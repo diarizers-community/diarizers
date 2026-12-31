@@ -28,6 +28,8 @@ _PRESET_MAP = {
     "flaxspeaker-large": configs.FLAXSPEAKER_LARGE_PRESET,
     "flaxspeaker-v2": configs.FLAXSPEAKER_V2_PRESET,
     "flaxspeaker-xl": configs.FLAXSPEAKER_XL_PRESET,
+    "turn-to-diarize": configs.TURN_TO_DIARIZE_PRESET,
+    "streaming": configs.FLAXSEGMENT_CAUSAL_PRESET,
 }
 
 
@@ -69,21 +71,29 @@ def main() -> None:
   parser.add_argument(
       "--diarization_mode",
       default=None,
-      choices=["powerset_ward", "sliding_spectral"],
+      choices=[
+          "powerset_ward",
+          "sliding_spectral",
+          "turn_to_diarize",
+          "streaming",
+      ],
       help="Acoustic clustering engine mode.",
   )
   parser.add_argument(
       "--asr_model",
-      default="openai/whisper-large-v3-turbo",
-      help="Open-source Whisper ASR model ID or path.",
+      default="",
+      help="Open-source Whisper/Whisper-SCD model ID or path.",
   )
   parser.add_argument(
       "--asr_backend",
       "--asr-backend",
       dest="asr_backend",
       default="auto",
-      choices=["auto", "transformers", "faster-whisper"],
-      help="ASR engine ('auto', 'transformers', or 'faster-whisper').",
+      choices=["auto", "transformers", "faster-whisper", "whisper-scd"],
+      help=(
+          "ASR engine ('auto', 'transformers', 'faster-whisper', "
+          "or 'whisper-scd')."
+      ),
   )
   parser.add_argument(
       "--word_aligner",
@@ -132,10 +142,10 @@ def main() -> None:
   )
   parser.add_argument(
       "--segmentation_model",
-      default="pyannote/segmentation-3.0",
+      default="default",
       help=(
           "Neural speaker segmentation model ID or path "
-          "('none' for sliding-window only)."
+          "('default' uses Apache-2.0 FlaxSegment; 'none' for sliding-window)."
       ),
   )
   parser.add_argument(

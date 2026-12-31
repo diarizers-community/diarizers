@@ -16,6 +16,8 @@ from diarizers import configs
 from diarizers import diarization as diar_lib
 from diarizers import forced_alignment
 from diarizers import llm as llm_lib
+from diarizers import streaming as streaming_lib
+from diarizers import turn_to_diarize as t2d_lib
 from diarizers import types
 
 _UNSET: Any = object()
@@ -45,9 +47,11 @@ class DiarizersPipeline:
       diarizer: Optional[Callable[..., List[types.SpeakerTurn]]] = None,
       use_locality_gate: Optional[bool] = None,
       word_aligner: Optional[Callable[..., List[types.WordSegment]]] = None,
+      use_scd_fusion: bool = True,
   ):
     self.asr_backend = asr_backend or asr or asr_lib.WhisperWordASR()
     self.word_aligner = word_aligner
+    self.use_scd_fusion = bool(use_scd_fusion)
     self.diarizer_backend = (
         diarizer_backend or diarizer or diar_lib.ECAPASpectralDiarizer()
     )
@@ -94,6 +98,7 @@ class DiarizersPipeline:
       asr_backend: str = "auto",
       llm_quantization: Optional[str] = None,
       llm_n_gpu_layers: Optional[int] = None,
+      use_scd_fusion: bool = True,
   ) -> "DiarizersPipeline":
     """Constructs a complete DiarizersPipeline from open-source checkpoints."""
     prof = configs.resolve_pipeline_profile(profile)
@@ -150,9 +155,19 @@ class DiarizersPipeline:
           strict=aligner_strict,
       )
 
+    diar_mode = str(
+        getattr(resolved_preset, "diarization_mode", "powerset_ward")
+    ).strip().lower()
     asr_b = str(asr_backend or "auto").strip().lower().replace("_", "-")
-    if asr_b == "auto":
-      use_fast_asr = importlib.util.find_spec("faster_whisper") is not None
+    use_whisper_scd = False
+    use_fast_asr = False
+    if asr_b in ("whisper-scd", "scd"):
+      use_whisper_scd = True
+    elif asr_b == "auto":
+      if diar_mode == "turn_to_diarize":
+        use_whisper_scd = True
+      else:
+        use_fast_asr = importlib.util.find_spec("faster_whisper") is not None
     elif asr_b in ("faster-whisper", "ctranslate2", "fast"):
       use_fast_asr = True
     elif asr_b in ("transformers", "hf", "whisper"):
@@ -160,16 +175,22 @@ class DiarizersPipeline:
     else:
       raise ValueError(
           f"Unknown asr_backend '{asr_backend}'. "
-          "Choose 'auto', 'transformers', or 'faster-whisper'."
+          "Choose 'auto', 'transformers', 'faster-whisper', or 'whisper-scd'."
       )
 
-    if use_fast_asr:
+    if use_whisper_scd:
       asr_engine: Callable[..., List[types.WordSegment]] = (
-          asr_lib.FasterWhisperWordASR(
+          t2d_lib.WhisperSCDASR(
               model_name_or_path=resolved_asr,
               device=device,
               language=language,
           )
+      )
+    elif use_fast_asr:
+      asr_engine = asr_lib.FasterWhisperWordASR(
+          model_name_or_path=resolved_asr,
+          device=device,
+          language=language,
       )
     else:
       asr_engine = asr_lib.WhisperWordASR(
@@ -178,11 +199,41 @@ class DiarizersPipeline:
           language=language,
       )
 
-    diar_engine = diar_lib.ECAPASpectralDiarizer(
-        preset=resolved_preset,
-        device=device,
-        segmentation_model=segmentation_model,
+    resolved_seg = (
+        resolved_preset.segmentation_model
+        if segmentation_model == "default"
+        else segmentation_model
     )
+    if diar_mode == "turn_to_diarize":
+      diar_engine: Callable[..., List[types.SpeakerTurn]] = (
+          t2d_lib.TurnToDiarizeDiarizer(
+              preset=resolved_preset,
+              asr_scd=(
+                  asr_engine
+                  if isinstance(asr_engine, t2d_lib.WhisperSCDASR)
+                  else None
+              ),
+              segmentation_model=resolved_seg,
+              device=device,
+          )
+      )
+    elif diar_mode == "streaming":
+      diar_engine = streaming_lib.StreamingDiarizer(
+          segmentation_model=resolved_seg,
+          encoder_name=resolved_preset.encoder_name,
+          config=streaming_lib.StreamingConfig(
+              min_speakers=resolved_preset.min_clusters,
+              max_speakers=resolved_preset.max_clusters,
+              ward_merge_threshold=resolved_preset.ward_merge_threshold,
+          ),
+          device=device,
+      )
+    else:
+      diar_engine = diar_lib.ECAPASpectralDiarizer(
+          preset=resolved_preset,
+          device=device,
+          segmentation_model=segmentation_model,
+      )
     p_cfg = configs.PromptConfig(use_locality_gate=resolved_lg)
     refiner = (
         llm_lib.DiarizationLMRefiner(
@@ -203,6 +254,7 @@ class DiarizersPipeline:
         llm_refiner=refiner,
         prompt_config=p_cfg,
         word_aligner=aligner_engine,
+        use_scd_fusion=use_scd_fusion,
     )
 
   @classmethod
@@ -253,11 +305,13 @@ class DiarizersPipeline:
     if precomputed_words is not None:
       words = list(precomputed_words)
       detected_lang = None
+      scd_events: List[types.SpeakerChangeEvent] = []
     else:
       words = self.asr_backend(_stage_audio(self.asr_backend))
       detected_lang = getattr(
           self.asr_backend, "last_detected_language", None
       )
+      scd_events = list(getattr(self.asr_backend, "last_scd_events", []) or [])
 
     # Stage 1.5: Offline Word-Level Forced Alignment (optional, profile-driven)
     used_forced_aligner = False
@@ -280,6 +334,12 @@ class DiarizersPipeline:
     # Stage 2: Acoustic Speaker Diarization
     if precomputed_turns is not None:
       turns = list(precomputed_turns)
+    elif isinstance(self.diarizer_backend, t2d_lib.TurnToDiarizeDiarizer):
+      turns = self.diarizer_backend(
+          _stage_audio(self.diarizer_backend),
+          num_speakers=num_speakers,
+          scd_events=scd_events if scd_events else None,
+      )
     else:
       turns = self.diarizer_backend(
           _stage_audio(self.diarizer_backend), num_speakers=num_speakers
@@ -317,6 +377,22 @@ class DiarizersPipeline:
       stage3_probs = raw_probs
     else:
       stage3_probs = None
+
+    if (
+        self.use_scd_fusion
+        and stage3_probs is not None
+        and scd_events
+        and not isinstance(
+            self.diarizer_backend, t2d_lib.TurnToDiarizeDiarizer
+        )
+    ):
+      ac_scd = getattr(self.diarizer_backend, "last_scd_probs", None)
+      stage3_probs = t2d_lib.fuse_powerset_with_scd(
+          stage3_probs,
+          frame_dt=frame_dt,
+          scd_events=scd_events,
+          acoustic_scd_probs=ac_scd,
+      )
 
     spk_to_col: Dict[str, int] = {}
     word_confs: Optional[List[Dict[str, Any]]] = None
@@ -422,6 +498,7 @@ class DiarizersPipeline:
             "qwen3_forced_aligner" if used_forced_aligner else "asr"
         ),
         language=detected_lang,
+        scd_events=scd_events,
     )
 
 

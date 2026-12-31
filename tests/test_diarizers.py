@@ -353,7 +353,10 @@ class TestSpectralAndDiarization(unittest.TestCase):
         configs.DEFAULT_ASR_MODEL, "openai/whisper-large-v3-turbo"
     )
     self.assertEqual(
-        configs.DEFAULT_SEGMENTATION_MODEL, "pyannote/segmentation-3.0"
+        configs.DEFAULT_SEGMENTATION_MODEL, configs.DEFAULT_FLAXSEGMENT_MODEL
+    )
+    self.assertEqual(
+        configs.LEGACY_PYANNOTE_SEGMENTATION_MODEL, "pyannote/segmentation-3.0"
     )
     self.assertEqual(
         configs.DEFAULT_ECAPA_MODEL, "speechbrain/spkrec-ecapa-voxceleb"
@@ -364,7 +367,7 @@ class TestSpectralAndDiarization(unittest.TestCase):
     )
     self.assertEqual(
         configs.DEFAULT_DIARIZERS_CONFIG.diarization.segmentation_model,
-        "pyannote/segmentation-3.0",
+        configs.DEFAULT_FLAXSEGMENT_MODEL,
     )
     self.assertEqual(
         configs.DEFAULT_DIARIZERS_CONFIG.diarization,
@@ -1082,15 +1085,29 @@ class TestASRrefinerPipelineAndEval(unittest.TestCase):
     self.assertIsNone(diar_fn._ensure_segmentation_model())
 
     if diarization.torch is not None:
+      from diarizers import flaxsegment_backend
+
       nn_enc = diarization.SpeechBrainECAPATDNN(in_mels=80, emb_dim=192)
       diar_nn = diarization.ECAPASpectralDiarizer(encoder=nn_enc)
+      with mock.patch.object(
+          flaxsegment_backend.FlaxSegmentModel,
+          "from_pretrained",
+          return_value="loaded_flaxseg_net",
+      ) as m_fseg:
+        loaded = diar_nn._ensure_segmentation_model()
+        self.assertEqual(loaded, "loaded_flaxseg_net")
+        self.assertTrue(m_fseg.called)
+
+      diar_py = diarization.ECAPASpectralDiarizer(
+          encoder=nn_enc, segmentation_model="pyannote/segmentation-3.0"
+      )
       with mock.patch.object(
           diarization.PyanNetSegmentation,
           "from_pretrained",
           return_value="loaded_seg_net",
       ) as m_seg:
-        loaded = diar_nn._ensure_segmentation_model()
-        self.assertEqual(loaded, "loaded_seg_net")
+        loaded_py = diar_py._ensure_segmentation_model()
+        self.assertEqual(loaded_py, "loaded_seg_net")
         self.assertTrue(m_seg.called)
 
     # 5. [P1-4] Standardized bootstrap CI direction & CLI train/export
@@ -1981,7 +1998,7 @@ class TestV130DerJerHybridAndForcedAlignment(unittest.TestCase):
   def test_der_jer_exact_metrics_and_rttm_uem(self) -> None:
     import diarizers
 
-    self.assertEqual(diarizers.__version__, "1.4.0")
+    self.assertEqual(diarizers.__version__, "2.0.0")
 
     # Ref: A=[0, 4], B=[3, 7] -> total_sec=8.0, overlap=[3, 4] (1.0s)
     ref = [
