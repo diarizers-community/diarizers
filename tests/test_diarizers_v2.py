@@ -99,24 +99,43 @@ class _Fake500FrameSegMod:
 class TestFlaxSegmentBackend(unittest.TestCase):
   """Tests FlaxSegment architectures, causality, safetensors, ONNX, & parity."""
 
-  def test_all_five_architectures_50hz_and_causality(self) -> None:
+  def test_all_six_architectures_50hz_and_causality(self) -> None:
     if flaxsegment_backend.torch is None:
       self.skipTest("PyTorch not installed")
     import torch
 
     wav_10s = torch.randn(1, 160000)
+    self.assertEqual(len(flaxsegment_backend.FLAXSEGMENT_ARCHITECTURES), 6)
     for arch in flaxsegment_backend.FLAXSEGMENT_ARCHITECTURES:
       # Use compact dims for fast CPU testing while preserving exact shapes.
-      overrides = {"num_layers": 1, "d_model": 32, "num_heads": 2}
+      overrides = {
+          "num_layers": 1,
+          "d_model": 32,
+          "num_heads": 2,
+          "head_hidden_dim": 32,
+      }
       if arch == "sincnet_bilstm":
-        overrides = {"lstm_hidden": 16, "lstm_layers": 1, "d_model": 32}
-      elif arch == "eres2_conformer_seg":
         overrides = {
-            "num_layers": 1,
-            "d_model": 32,
-            "num_heads": 2,
-            "stem_channels": 8,
+            "lstm_hidden": 16,
+            "lstm_layers": 1,
+            "mlp_hidden_dim": 32,
         }
+      elif arch == "eres2_conformer_seg":
+        overrides.update(
+            eres2_channels=(8, 16, 24),
+            eres2_num_blocks=(1, 1, 1),
+            eres2_scale=4,
+            eres2_se_reduction=2,
+        )
+      elif arch == "whisper_enc_powerset":
+        overrides.update(
+            whisper_d_model=32,
+            whisper_encoder_layers=1,
+            whisper_encoder_heads=2,
+            whisper_encoder_ffn_dim=64,
+            whisper_head_layers=1,
+            whisper_head_dim=32,
+        )
       else:
         overrides["stem_channels"] = 8
 
@@ -137,13 +156,14 @@ class TestFlaxSegmentBackend(unittest.TestCase):
           torch.allclose(prob_sums, torch.ones_like(prob_sums), atol=1e-4)
       )
 
-    # Strict causality proof for fbank_conformer_causal:
+    # Strict causality + stateful streaming proof for fbank_conformer_causal:
     # Perturbing audio at t >= 2.0s must not change frames at t < 1.9s (idx<95)
     causal_cfg = flaxsegment_backend.FlaxSegmentConfig.for_architecture(
         "fbank_conformer_causal",
         num_layers=2,
         d_model=32,
         num_heads=2,
+        head_hidden_dim=32,
         stem_channels=8,
         conv_kernel_size=7,
     )
@@ -163,10 +183,22 @@ class TestFlaxSegmentBackend(unittest.TestCase):
     self.assertGreater(
         float((lp_a[:, 120:, :] - lp_b[:, 120:, :]).abs().max()), 1e-4
     )
+    # Stateful chunk-by-chunk streaming must match full causal forward
+    st = causal_model.init_stream_state(batch_size=1)
+    stream_lps = []
+    with torch.no_grad():
+      for ci in range(4):
+        ch = wav_a[:, ci * 16000:(ci + 1) * 16000]
+        ch_lp, _, st = causal_model.forward_streaming(ch, state=st)
+        stream_lps.append(ch_lp)
+    cat_lp = torch.cat(stream_lps, dim=1)
+    self.assertEqual(tuple(cat_lp.shape), tuple(lp_a.shape))
+    self.assertLess(float((cat_lp - lp_a).abs().max()), 1e-4)
 
   def test_safetensors_roundtrip_flax_adapt_and_onnx_runner(self) -> None:
     if flaxsegment_backend.torch is None:
       self.skipTest("PyTorch not installed")
+    import os
     import torch
 
     cfg = flaxsegment_backend.FlaxSegmentConfig.for_architecture(
@@ -174,6 +206,7 @@ class TestFlaxSegmentBackend(unittest.TestCase):
         num_layers=1,
         d_model=32,
         num_heads=2,
+        head_hidden_dim=32,
         stem_channels=8,
     )
     model = flaxsegment_backend.FlaxSegmentModel(cfg)
@@ -191,9 +224,35 @@ class TestFlaxSegmentBackend(unittest.TestCase):
       self.assertTrue(torch.allclose(ref_lp, got_lp, atol=1e-6))
       self.assertTrue(torch.allclose(ref_scd, got_scd, atol=1e-6))
 
+      # Also verify FlaxSegment's nested config.json schema parses identically
+      nested_cfg = {
+          "name": "fbank_conformer_small_nested",
+          "audio": {"sample_rate": 16000, "frame_stride_samples": 320},
+          "model": {
+              "architecture": "fbank_conformer_small",
+              "num_powerset_classes": 7,
+              "d_model": 32,
+              "num_layers": 1,
+              "num_heads": 2,
+              "subsampling_channels": 8,
+              "head_hidden_dim": 32,
+          },
+      }
+      with open(os.path.join(tmpdir, "config.json"), "w") as fh:
+        json.dump(nested_cfg, fh)
+      self.assertTrue(flaxsegment_backend.is_flaxsegment_model_id(tmpdir))
+      reloaded_nested = flaxsegment_backend.FlaxSegmentModel.from_pretrained(
+          tmpdir
+      )
+      with torch.no_grad():
+        n_lp, n_scd = reloaded_nested.forward_with_scd(wav)
+      self.assertTrue(torch.allclose(ref_lp, n_lp, atol=1e-6))
+      self.assertTrue(torch.allclose(ref_scd, n_scd, atol=1e-6))
+
       # Verify automatic Flax->PyTorch state dict adaptation (.kernel, .scale)
+      core_sd = model.core.state_dict()
       flax_raw = {}
-      for k, v in model.state_dict().items():
+      for k, v in core_sd.items():
         arr = v.detach().cpu().numpy()
         if k.endswith(".weight") and arr.ndim == 2:
           flax_raw[k[:-7] + ".kernel"] = arr.T
@@ -206,11 +265,11 @@ class TestFlaxSegmentBackend(unittest.TestCase):
         else:
           flax_raw[k] = arr
       adapted = flaxsegment_backend.FlaxSegmentModel._adapt_state_dict(
-          flax_raw, model.state_dict()
+          flax_raw, core_sd
       )
-      self.assertEqual(len(adapted), len(model.state_dict()))
+      self.assertEqual(len(adapted), len(core_sd))
 
-    # Verify FlaxSegmentONNX runner contract via mocked ort.InferenceSession
+    # Verify FlaxSegmentONNX runner contract + model_fp32.onnx discovery
     fake_lp = np.zeros((1, 500, 7), dtype=np.float32)
     fake_lp[:, :, 1] = 0.0
     fake_lp[:, :, 0] = -10.0
@@ -219,20 +278,23 @@ class TestFlaxSegmentBackend(unittest.TestCase):
 
     class _FakeIO:
 
-      def __init__(self, name: str):
+      def __init__(self, name: str, shape=None, typ="tensor(float)"):
         self.name = name
+        self.shape = shape or [1, 160000]
+        self.type = typ
 
     class _FakeSession:
 
-      def __init__(self, path: str, providers=None):
+      def __init__(self, path: str, sess_options=None, providers=None):
         self.path = path
+        self.sess_options = sess_options
         self.providers = providers
 
       def get_inputs(self):
-        return [_FakeIO("waveforms")]
+        return [_FakeIO("waveform")]
 
       def get_outputs(self):
-        return [_FakeIO("log_probs"), _FakeIO("scd_logits")]
+        return [_FakeIO("powerset_log_probs"), _FakeIO("scd_logits")]
 
       def run(self, out_names, feed):
         return [fake_lp, fake_scd]
@@ -244,17 +306,23 @@ class TestFlaxSegmentBackend(unittest.TestCase):
       ort_mod.get_available_providers.return_value = ["CPUExecutionProvider"]
       ort_mod.InferenceSession.side_effect = _FakeSession
 
-      runner = flaxsegment_backend.FlaxSegmentONNX("/tmp/mock.onnx")
-      lp_o, scd_o = runner(np.zeros((1, 160000), dtype=np.float32), True)
-      self.assertEqual(lp_o.shape, (1, 500, 7))
-      self.assertEqual(scd_o.shape, (1, 500))
-      ml_o = runner.to_multilabel(lp_o, soft=True)
-      self.assertEqual(ml_o.shape, (1, 500, 3))
-      peaks = flaxsegment_backend.detect_scd_peaks(
-          flaxsegment_backend.scd_logits_to_probs_np(scd_o[0]), frame_dt=0.02
-      )
-      self.assertEqual(len(peaks), 1)
-      self.assertAlmostEqual(peaks[0][0], 5.0, places=2)
+      with tempfile.TemporaryDirectory() as onnx_dir:
+        fp32_p = os.path.join(onnx_dir, "model_fp32.onnx")
+        with open(fp32_p, "wb") as fh:
+          fh.write(b"fake")
+        self.assertTrue(flaxsegment_backend.is_flaxsegment_model_id(onnx_dir))
+        runner = flaxsegment_backend.FlaxSegmentONNX.from_pretrained(onnx_dir)
+        self.assertEqual(runner.onnx_path, fp32_p)
+        lp_o, scd_o = runner(np.zeros((1, 160000), dtype=np.float32), True)
+        self.assertEqual(lp_o.shape, (1, 500, 7))
+        self.assertEqual(scd_o.shape, (1, 500))
+        ml_o = runner.to_multilabel(lp_o, soft=True)
+        self.assertEqual(ml_o.shape, (1, 500, 3))
+        peaks = flaxsegment_backend.detect_scd_peaks(
+            flaxsegment_backend.scd_logits_to_probs_np(scd_o[0]), frame_dt=0.02
+        )
+        self.assertEqual(len(peaks), 1)
+        self.assertAlmostEqual(peaks[0][0], 5.0, places=2)
 
   def test_powerset_ward_500_frame_flaxsegment_vs_589_frame_parity(
       self,
@@ -484,6 +552,71 @@ class TestTurnToDiarizeAndHybridSCD(unittest.TestCase):
     self.assertEqual(len(spans), 5)
     # Only ONE cannot-link across the actual <st> boundary (idx 2 -> 3)
     self.assertEqual(cl_pairs, [(2, 3)])
+
+  def test_whisper_scd_hf_export_compat_and_boundary_parsing(self) -> None:
+    import os
+    import types as py_types
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      cfg = {
+          "model_type": "whisper",
+          "speaker_turn_token": "<st>",
+          "speaker_turn_token_id": 50360,
+          "speaker_turn_token_mode": "repurpose_startoflm",
+      }
+      with open(os.path.join(tmpdir, "config.json"), "w") as fh:
+        json.dump(cfg, fh)
+
+      asr = turn_to_diarize.WhisperSCDASR(tmpdir)
+      self.assertEqual(asr.scd_token, "<st>")
+      self.assertEqual(asr.scd_token_id, 50360)
+      self.assertEqual(asr.scd_token_mode, "repurpose_startoflm")
+      self.assertIn("<|startoflm|>", asr._scd_aliases())
+
+      # Ensure unsuppression removes scd_token_id from generation_config
+      fake_gen = py_types.SimpleNamespace(
+          suppress_tokens=[1, 2, 50360, 50361],
+          begin_suppress_tokens=[220, 50360],
+      )
+      asr.model = py_types.SimpleNamespace(
+          config=py_types.SimpleNamespace(
+              speaker_turn_token="<st>",
+              speaker_turn_token_id=50360,
+              speaker_turn_token_mode="repurpose_startoflm",
+          ),
+          generation_config=fake_gen,
+      )
+      asr._ensure_unsuppressed_scd_token()
+      self.assertNotIn(50360, fake_gen.suppress_tokens)
+      self.assertNotIn(50360, fake_gen.begin_suppress_tokens)
+
+      # Isolated <st> between timestamps + trailing <st> stripped cleanly
+      raw_edge = (
+          "<|0.00|> First speaker talks <|2.00|>"
+          "<|2.00|> <st> <|2.20|>"
+          "<|2.20|> Second speaker replies <st> <|4.00|>"
+      )
+      words, events = turn_to_diarize.parse_scd_transcript(
+          raw_edge,
+          chunk_dur_sec=4.0,
+          scd_aliases=asr._scd_aliases(),
+      )
+      self.assertEqual(
+          [w.word for w in words],
+          ["first", "speaker", "talks", "second", "speaker", "replies"],
+      )
+      self.assertEqual(len(events), 1)
+      self.assertEqual(events[0].word_index, 3)
+      self.assertAlmostEqual(events[0].time_sec, 2.1, delta=0.15)
+
+      # Repurposed <|startoflm|> fallback parses identically
+      raw_legacy = "<|0.00|> Hello <|1.50|> <|startoflm|> world <|3.00|>"
+      w2, e2 = turn_to_diarize.parse_scd_transcript(
+          raw_legacy, chunk_dur_sec=3.0, scd_aliases=asr._scd_aliases()
+      )
+      self.assertEqual([w.word for w in w2], ["hello", "world"])
+      self.assertEqual(len(e2), 1)
+      self.assertEqual(e2[0].word_index, 1)
 
   def test_hybrid_powerset_scd_fusion_and_pipeline_integration(self) -> None:
     # Case 1: Acoustically similar voices collapsed to speaker 0 across t=5.0s,

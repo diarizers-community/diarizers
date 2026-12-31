@@ -15,7 +15,9 @@ Implements:
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+import json
 import math
+import os
 import re
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -40,6 +42,12 @@ from diarizers import types
 
 DEFAULT_WHISPER_SCD_MODEL = "diarizers-community/whisper-large-v3-turbo-scd"
 DEFAULT_SCD_TOKEN = "<st>"
+DEFAULT_SCD_ALIASES: Tuple[str, ...] = (
+    "<st>",
+    "<|st|>",
+    "<sc>",
+    "<|speaker_change|>",
+)
 
 _TS_PATTERN = re.compile(r"<\|(\d+\.\d+)\|>")
 
@@ -50,25 +58,49 @@ def parse_scd_transcript(
     chunk_dur_sec: float = 30.0,
     scd_token: str = DEFAULT_SCD_TOKEN,
     base_word_index: int = 0,
+    scd_aliases: Optional[Sequence[str]] = None,
 ) -> Tuple[List[types.WordSegment], List[types.SpeakerChangeEvent]]:
   """Parses a Whisper-SCD decoded chunk into clean words and ``<st>`` events.
 
-  Strips ``scd_token`` from emitted ``WordSegment``s so lexical WER stays
-  unaffected while recording exact ``SpeakerChangeEvent`` timestamps and word
-  indices.
+  Strips ``scd_token`` (and any configured aliases) from emitted
+  ``WordSegment``s so lexical WER stays unaffected while recording exact
+  ``SpeakerChangeEvent`` timestamps and word indices.
   """
   if not raw_text or not str(raw_text).strip():
     return [], []
 
-  scd_esc = re.escape(scd_token)
-  # Strip non-timestamp Whisper control tokens while keeping scd_token intact.
+  tok_candidates: List[str] = []
+  for tok in (scd_token, *(scd_aliases or DEFAULT_SCD_ALIASES)):
+    t_str = str(tok or "").strip()
+    if t_str and t_str not in tok_candidates:
+      tok_candidates.append(t_str)
+  tok_candidates.sort(key=len, reverse=True)
+
+  # Mask SCD markers BEFORE stripping non-timestamp Whisper control tokens.
   placeholder = " __DIARIZERS_SCD_MARKER__ "
-  masked = re.sub(scd_esc, placeholder, str(raw_text))
+  masked = str(raw_text)
+  if tok_candidates:
+    scd_pat = "|".join(re.escape(t) for t in tok_candidates)
+    masked = re.sub(scd_pat, placeholder, masked)
   cleaned = re.sub(r"<\|(?!\d+\.\d+\|)[a-zA-Z0-9_]+\|>", "", masked)
   parts = _TS_PATTERN.split(cleaned)
 
   words_out: List[types.WordSegment] = []
   events_out: List[types.SpeakerChangeEvent] = []
+
+  def _record_scd(t_sec: float) -> None:
+    w_idx = base_word_index + len(words_out)
+    if w_idx > base_word_index and (
+        not events_out or events_out[-1].word_index != w_idx
+    ):
+      events_out.append(
+          types.SpeakerChangeEvent(
+              time_sec=float(t_sec),
+              word_index=w_idx,
+              confidence=1.0,
+              source="whisper_scd",
+          )
+      )
 
   def _append_segment(seg_text: str, seg_start: float, seg_end: float) -> None:
     sub_turns = seg_text.split("__DIARIZERS_SCD_MARKER__")
@@ -81,23 +113,14 @@ def parse_scd_transcript(
         len(nw) for pair_list in sub_pairs for nw, _ in pair_list
     )
     if all_chars <= 0:
+      if len(sub_turns) > 1:
+        _record_scd(0.5 * (float(seg_start) + float(seg_end)))
       return
     dur = max(0.05, float(seg_end) - float(seg_start))
     cur_t = float(seg_start)
     for st_idx, pair_list in enumerate(sub_pairs):
       if st_idx > 0:
-        w_idx = base_word_index + len(words_out)
-        if w_idx > base_word_index and (
-            not events_out or events_out[-1].word_index != w_idx
-        ):
-          events_out.append(
-              types.SpeakerChangeEvent(
-                  time_sec=cur_t,
-                  word_index=w_idx,
-                  confidence=1.0,
-                  source="whisper_scd",
-              )
-          )
+        _record_scd(cur_t)
       for norm_w, disp_w in pair_list:
         wd = dur * (len(norm_w) / float(all_chars))
         words_out.append(
@@ -128,14 +151,23 @@ def parse_scd_transcript(
         _append_segment(seg_txt, offset_sec + t_val, offset_sec + t_end)
       i += 2
 
+  # Drop trailing SCD markers that have no following spoken words in the chunk.
+  max_valid_widx = base_word_index + len(words_out)
+  events_out = [
+      ev for ev in events_out
+      if base_word_index < ev.word_index < max_valid_widx
+  ]
   return words_out, events_out
 
 
 class WhisperSCDASR:
   """Whisper-SCD ASR backend emitting WordSegments and ``<st>`` turn events.
 
-  Wraps a fine-tuned Whisper-SCD Hugging Face checkpoint, or accepts a custom
-  ``decode_fn`` / precomputed ``<st>`` transcript for testing and offline eval.
+  Seamlessly loads Hugging Face Whisper-SCD checkpoints (including exported
+  ``whisper_scd`` models storing ``speaker_turn_token`` /
+  ``speaker_turn_token_id`` / ``speaker_turn_token_mode`` in ``config.json``),
+  optional ``faster-whisper`` CTranslate2 checkpoints, or custom ``decode_fn``
+  / precomputed ``<st>`` transcripts for testing and offline evaluation.
   """
 
   accepts_waveform_array: bool = True
@@ -151,6 +183,7 @@ class WhisperSCDASR:
       scd_token: str = DEFAULT_SCD_TOKEN,
       decode_fn: Optional[Callable[[np.ndarray], str]] = None,
       precomputed_transcript: Optional[str] = None,
+      backend: str = "auto",
   ):
     self.model_name_or_path = str(model_name_or_path)
     self.device = str(device)
@@ -158,15 +191,131 @@ class WhisperSCDASR:
     self.chunk_seconds = max(5, int(chunk_seconds))
     self.num_threads = max(1, int(num_threads))
     self.language = asr_lib._normalize_language_arg(language)
+    self._explicit_scd_token = scd_token != DEFAULT_SCD_TOKEN
     self.scd_token = str(scd_token)
+    self.scd_token_id: Optional[int] = None
+    self.scd_token_mode: Optional[str] = None
     self.decode_fn = decode_fn
     self.precomputed_transcript = precomputed_transcript
+    self.backend = str(backend or "auto").strip().lower()
+    self._active_backend: Optional[str] = None
     self.processor: Any = None
     self.model: Any = None
+    self._fw_model: Any = None
     self.last_detected_language: Optional[str] = self.language
     self.last_scd_events: List[types.SpeakerChangeEvent] = []
+    self._sync_metadata_from_local_config()
+
+  def _sync_metadata_from_local_config(self) -> None:
+    """Reads ``speaker_turn_token*`` fields if ``model_name_or_path`` exists."""
+    if not os.path.isdir(self.model_name_or_path):
+      return
+    cfg_path = os.path.join(self.model_name_or_path, "config.json")
+    if not os.path.isfile(cfg_path):
+      return
+    try:
+      with open(cfg_path, "r", encoding="utf-8") as fh:
+        raw = json.load(fh)
+    except Exception:
+      return
+    self._apply_scd_metadata(
+        token=raw.get("speaker_turn_token"),
+        token_id=raw.get("speaker_turn_token_id"),
+        token_mode=raw.get("speaker_turn_token_mode"),
+    )
+
+  def _apply_scd_metadata(
+      self,
+      token: Optional[str] = None,
+      token_id: Optional[Any] = None,
+      token_mode: Optional[str] = None,
+  ) -> None:
+    if token and not self._explicit_scd_token:
+      self.scd_token = str(token)
+    if token_id is not None:
+      try:
+        self.scd_token_id = int(token_id)
+      except (TypeError, ValueError):
+        pass
+    if token_mode:
+      self.scd_token_mode = str(token_mode)
+
+  def _scd_aliases(self) -> Tuple[str, ...]:
+    aliases: List[str] = [self.scd_token, *DEFAULT_SCD_ALIASES]
+    if self.scd_token_mode == "repurpose_startoflm":
+      aliases.append("<|startoflm|>")
+    out: List[str] = []
+    for a in aliases:
+      if a and a not in out:
+        out.append(a)
+    return tuple(out)
+
+  def _resolve_backend(self) -> str:
+    if self.backend in ("transformers", "faster-whisper"):
+      return self.backend
+    if os.path.isdir(self.model_name_or_path):
+      has_ct2 = os.path.isfile(
+          os.path.join(self.model_name_or_path, "model.bin")
+      )
+      has_hf = os.path.isfile(
+          os.path.join(self.model_name_or_path, "model.safetensors")
+      ) or os.path.isfile(
+          os.path.join(self.model_name_or_path, "pytorch_model.bin")
+      )
+      if has_ct2 and not has_hf:
+        return "faster-whisper"
+    return "transformers"
+
+  def _ensure_unsuppressed_scd_token(self) -> None:
+    """Ensures ``scd_token_id`` is not masked during Whisper generation."""
+    if self.model is None:
+      return
+    cfg = getattr(self.model, "config", None)
+    if cfg is not None:
+      self._apply_scd_metadata(
+          token=getattr(cfg, "speaker_turn_token", None),
+          token_id=getattr(cfg, "speaker_turn_token_id", None),
+          token_mode=getattr(cfg, "speaker_turn_token_mode", None),
+      )
+    if self.scd_token_id is None and self.processor is not None:
+      tok = getattr(self.processor, "tokenizer", None)
+      if tok is not None:
+        tid = tok.convert_tokens_to_ids(self.scd_token)
+        unk = getattr(tok, "unk_token_id", None)
+        if isinstance(tid, int) and tid >= 0 and tid != unk:
+          self.scd_token_id = tid
+    if self.scd_token_id is None:
+      return
+    gen_cfg = getattr(self.model, "generation_config", None)
+    if gen_cfg is None:
+      return
+    for attr in ("suppress_tokens", "begin_suppress_tokens"):
+      vals = getattr(gen_cfg, attr, None)
+      if isinstance(vals, list) and self.scd_token_id in vals:
+        setattr(
+            gen_cfg,
+            attr,
+            [int(t) for t in vals if int(t) != int(self.scd_token_id)],
+        )
 
   def _ensure_loaded(self) -> None:
+    chosen = self._resolve_backend()
+    if chosen == "faster-whisper":
+      if self._fw_model is not None:
+        return
+      from faster_whisper import WhisperModel
+
+      fw_dev = "cuda" if self.device.startswith("cuda") else "cpu"
+      compute = "float16" if fw_dev == "cuda" else "int8"
+      self._fw_model = WhisperModel(
+          self.model_name_or_path,
+          device=fw_dev,
+          compute_type=compute,
+          cpu_threads=self.num_threads,
+      )
+      self._active_backend = "faster-whisper"
+      return
+
     if self.model is not None and self.processor is not None:
       return
     if torch is not None and self.device == "cpu":
@@ -188,8 +337,44 @@ class WhisperSCDASR:
       self.model = WhisperForConditionalGeneration.from_pretrained(
           self.model_name_or_path
       )
+    self._ensure_unsuppressed_scd_token()
     self.model.to(self.device)
     self.model.eval()
+    self._active_backend = "transformers"
+
+  def _transcribe_faster_whisper(
+      self, wav: np.ndarray
+  ) -> Tuple[List[types.WordSegment], List[types.SpeakerChangeEvent]]:
+    """Decodes audio with a CTranslate2 ``faster-whisper`` SCD checkpoint."""
+    fw_kwargs: Dict[str, Any] = {"without_timestamps": False}
+    if self.language:
+      fw_kwargs["language"] = self.language
+    if self.scd_token_id is not None:
+      fw_kwargs["suppress_tokens"] = [-1]
+    segments, info = self._fw_model.transcribe(wav, **fw_kwargs)
+    all_words: List[types.WordSegment] = []
+    all_events: List[types.SpeakerChangeEvent] = []
+    aliases = self._scd_aliases()
+    for seg in segments:
+      seg_txt = str(getattr(seg, "text", "") or "")
+      s_t = float(getattr(seg, "start", 0.0))
+      e_t = max(s_t + 0.05, float(getattr(seg, "end", s_t + 0.05)))
+      c_words, c_events = parse_scd_transcript(
+          seg_txt,
+          offset_sec=s_t,
+          chunk_dur_sec=e_t - s_t,
+          scd_token=self.scd_token,
+          base_word_index=len(all_words),
+          scd_aliases=aliases,
+      )
+      all_words.extend(c_words)
+      all_events.extend(c_events)
+    if self.language:
+      self.last_detected_language = self.language
+    elif info is not None and getattr(info, "language", None):
+      self.last_detected_language = str(info.language)
+    self.last_scd_events = all_events
+    return all_words, all_events
 
   def transcribe_with_scd(
       self,
@@ -202,6 +387,7 @@ class WhisperSCDASR:
     if wav.size == 0:
       return [], []
     dur_sec = float(len(wav)) / 16000.0
+    aliases = self._scd_aliases()
 
     if self.precomputed_transcript is not None:
       words, events = parse_scd_transcript(
@@ -209,6 +395,7 @@ class WhisperSCDASR:
           offset_sec=0.0,
           chunk_dur_sec=dur_sec,
           scd_token=self.scd_token,
+          scd_aliases=aliases,
       )
       self.last_scd_events = events
       return words, events
@@ -220,11 +407,16 @@ class WhisperSCDASR:
           offset_sec=0.0,
           chunk_dur_sec=dur_sec,
           scd_token=self.scd_token,
+          scd_aliases=aliases,
       )
       self.last_scd_events = events
       return words, events
 
     self._ensure_loaded()
+    aliases = self._scd_aliases()
+    if self._active_backend == "faster-whisper":
+      return self._transcribe_faster_whisper(wav)
+
     sr = 16000
     chunk_samples = self.chunk_seconds * sr
     chunks: List[np.ndarray] = []
@@ -281,6 +473,7 @@ class WhisperSCDASR:
             chunk_dur_sec=max(0.05, len(ch_wav) / float(sr)),
             scd_token=self.scd_token,
             base_word_index=len(all_words),
+            scd_aliases=aliases,
         )
         all_words.extend(c_words)
         all_events.extend(c_events)
