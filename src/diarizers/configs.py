@@ -41,7 +41,7 @@ class PromptConfig:
 
 
 DEFAULT_ASR_MODEL = "openai/whisper-large-v3-turbo"
-DEFAULT_WHISPER_SCD_MODEL = "diarizers-community/whisper-large-v3-turbo-scd"
+DEFAULT_WHISPER_SCD_MODEL = "diarizers-community/whisper-small-scd"
 DEFAULT_FORCED_ALIGNER_MODEL = "Qwen/Qwen3-ForcedAligner-0.6B"
 DEFAULT_FLAXSEGMENT_MODEL = (
     "diarizers-community/flaxsegment-whisper-tiny-enc-powerset"

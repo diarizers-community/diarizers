@@ -40,7 +40,7 @@ from diarizers import spectral
 from diarizers import types
 
 
-DEFAULT_WHISPER_SCD_MODEL = "diarizers-community/whisper-large-v3-turbo-scd"
+DEFAULT_WHISPER_SCD_MODEL = "diarizers-community/whisper-small-scd"
 DEFAULT_SCD_TOKEN = "<st>"
 DEFAULT_SCD_ALIASES: Tuple[str, ...] = (
     "<st>",
