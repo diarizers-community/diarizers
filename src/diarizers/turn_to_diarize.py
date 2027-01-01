@@ -141,14 +141,26 @@ def parse_scd_transcript(
       t_val = min(float(parts[i]), chunk_dur_sec)
       seg_txt = parts[i + 1] if (i + 1) < len(parts) else ""
       if seg_txt.strip():
-        t_end = (
+        has_next_ts = (i + 2) < len(parts)
+        t_end_raw = (
             min(float(parts[i + 2]), chunk_dur_sec)
-            if (i + 2) < len(parts)
+            if has_next_ts
             else min(chunk_dur_sec, t_val + 2.5)
         )
-        if t_end <= t_val:
-          t_end = max(t_val + 0.05, min(chunk_dur_sec, t_val + 1.0))
-        _append_segment(seg_txt, offset_sec + t_val, offset_sec + t_end)
+        # Pure SCD marker between consecutive timestamps (e.g.
+        # <|1.20|><st><|1.20|>): preserve exact boundary timestamp.
+        if seg_txt.replace("__DIARIZERS_SCD_MARKER__", "").strip() == "":
+          t_mid = (
+              0.5 * (t_val + t_end_raw)
+              if (has_next_ts and t_end_raw >= t_val)
+              else t_val
+          )
+          _record_scd(offset_sec + t_mid)
+        else:
+          t_end = t_end_raw
+          if t_end <= t_val:
+            t_end = max(t_val + 0.05, min(chunk_dur_sec, t_val + 1.0))
+          _append_segment(seg_txt, offset_sec + t_val, offset_sec + t_end)
       i += 2
 
   # Drop trailing SCD markers that have no following spoken words in the chunk.

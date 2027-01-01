@@ -609,6 +609,20 @@ class TestTurnToDiarizeAndHybridSCD(unittest.TestCase):
       self.assertEqual(events[0].word_index, 3)
       self.assertAlmostEqual(events[0].time_sec, 2.1, delta=0.15)
 
+      # Zero-gap isolated <st> between equal timestamps must NOT shift by +0.5s
+      raw_zero = (
+          "<|0.00|> First speaker <|2.00|><st><|2.00|> Second speaker <|4.00|>"
+      )
+      wz, ez = turn_to_diarize.parse_scd_transcript(
+          raw_zero, chunk_dur_sec=4.0, scd_aliases=asr._scd_aliases()
+      )
+      self.assertEqual(
+          [w.word for w in wz], ["first", "speaker", "second", "speaker"]
+      )
+      self.assertEqual(len(ez), 1)
+      self.assertEqual(ez[0].word_index, 2)
+      self.assertAlmostEqual(ez[0].time_sec, 2.0, delta=1e-4)
+
       # Repurposed <|startoflm|> fallback parses identically
       raw_legacy = "<|0.00|> Hello <|1.50|> <|startoflm|> world <|3.00|>"
       w2, e2 = turn_to_diarize.parse_scd_transcript(
