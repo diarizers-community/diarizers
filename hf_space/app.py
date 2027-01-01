@@ -42,6 +42,10 @@ PROFILE_LABELS = {
         "(<2 GiB RAM, no LLM)"
     ): "acoustic-only",
     (
+        "hybrid-scd — FlaxSegment + Whisper-SCD <st> Fusion + "
+        "FlaxSpeaker-XL + Gemma-4-E4B-v2"
+    ): "hybrid-scd",
+    (
         "turn-to-diarize — Whisper-SCD + FlaxSpeaker + Constrained Spectral"
     ): "turn-to-diarize",
     (
@@ -92,7 +96,7 @@ EXAMPLE_AUDIO_2 = os.path.join(
 )
 
 _LOCK = threading.Lock()
-_ASR_CACHE: dict[str, diarizers.WhisperWordASR] = {}
+_ASR_CACHE: dict[str, object] = {}
 _ALIGNER_CACHE: dict[str, diarizers.Qwen3ForcedAligner] = {}
 _DIARIZER_CACHE: dict[str, object] = {}
 _ACTIVE_REFINER_REPO: Optional[str] = None
@@ -116,17 +120,26 @@ LANGUAGE_CHOICES = [
 def _get_asr(
     model_name: str,
     language: Optional[str] = None,
-) -> diarizers.WhisperWordASR:
-  """Caches one WhisperWordASR per model_name to stay within 16 GiB RAM."""
-  if model_name not in _ASR_CACHE:
-    _ASR_CACHE[model_name] = diarizers.WhisperWordASR(
-        model_name_or_path=model_name,
-        device="cpu",
-        language=language,
-    )
+    use_scd: bool = False,
+) -> object:
+  """Caches one WhisperWordASR/WhisperSCDASR per model to stay in 16 GiB."""
+  key = f"{'scd' if use_scd else 'std'}:{model_name}"
+  if key not in _ASR_CACHE:
+    if use_scd:
+      _ASR_CACHE[key] = diarizers.WhisperSCDASR(
+          model_name_or_path=model_name,
+          device="cpu",
+          language=language,
+      )
+    else:
+      _ASR_CACHE[key] = diarizers.WhisperWordASR(
+          model_name_or_path=model_name,
+          device="cpu",
+          language=language,
+      )
   else:
-    _ASR_CACHE[model_name].language = language
-  return _ASR_CACHE[model_name]
+    _ASR_CACHE[key].language = language  # type: ignore[attr-defined]
+  return _ASR_CACHE[key]
 
 
 def _get_aligner(model_name: str) -> diarizers.Qwen3ForcedAligner:
@@ -231,16 +244,30 @@ def run_audio_pipeline(
 
   with _LOCK:
     t0 = time.time()
+    use_scd_asr = (
+        getattr(prof, "asr_backend", None) == "whisper-scd"
+        or "whisper-scd" in asr_model_name.lower()
+        or asr_model_name.lower().endswith("-scd")
+    )
+    eff_asr_model = (
+        prof.asr_model
+        if (use_scd_asr and "scd" not in asr_model_name.lower())
+        else asr_model_name
+    )
     yield (
-        f"[Stage 1/3] Running Whisper ASR ({asr_model_name})...",
+        f"[Stage 1/3] Running {'Whisper-SCD' if use_scd_asr else 'Whisper'} "
+        f"ASR ({eff_asr_model})...",
         "",
         "",
         "",
         "",
     )
-    asr_backend = _get_asr(asr_model_name, language=eff_lang)
-    word_segments = asr_backend(audio_path)
+    asr_backend = _get_asr(
+        eff_asr_model, language=eff_lang, use_scd=use_scd_asr
+    )
+    word_segments = asr_backend(audio_path)  # type: ignore[operator]
     detected_lang = getattr(asr_backend, "last_detected_language", eff_lang)
+    scd_events = list(getattr(asr_backend, "last_scd_events", []) or [])
     t_asr = time.time() - t0
     if not word_segments:
       yield (
@@ -292,7 +319,14 @@ def run_audio_pipeline(
         "",
     )
     n_spk = int(num_speakers) if int(num_speakers) > 0 else None
-    turns = diarizer_backend(audio_path, num_speakers=n_spk)
+    if isinstance(diarizer_backend, diarizers.TurnToDiarizeDiarizer):
+      turns = diarizer_backend(
+          audio_path,
+          num_speakers=n_spk,
+          scd_events=scd_events if scd_events else None,
+      )
+    else:
+      turns = diarizer_backend(audio_path, num_speakers=n_spk)
     t_diar = time.time() - t1
 
     raw_probs = getattr(diarizer_backend, "last_raw_frame_probs", None)
@@ -302,10 +336,26 @@ def run_audio_pipeline(
     stage3_probs = raw_probs if (used_aligner and raw_probs is not None) else (
         smooth_probs if smooth_probs is not None else raw_probs
     )
+    if (
+        stage3_probs is not None
+        and scd_events
+        and not isinstance(
+            diarizer_backend, diarizers.TurnToDiarizeDiarizer
+        )
+    ):
+      ac_scd = getattr(diarizer_backend, "last_scd_probs", None)
+      stage3_probs = diarizers.fuse_powerset_with_scd(
+          stage3_probs,
+          frame_dt=frame_dt,
+          scd_events=scd_events,
+          acoustic_scd_probs=ac_scd,
+      )
     spk_to_col = {}
     if stage3_probs is not None:
-      acoustic_spks, spk_to_col = diarizers.assign_speakers_from_probs_with_map(
-          word_segments, stage3_probs, frame_dt=frame_dt
+      acoustic_spks, spk_to_col = (
+          diarizers.assign_speakers_from_probs_with_map(
+              word_segments, stage3_probs, frame_dt=frame_dt
+          )
       )
     else:
       acoustic_spks = diarizers.assign_speakers(word_segments, turns)
@@ -492,11 +542,12 @@ def build_demo() -> gr.Blocks:
                 "openai/whisper-base.en",
                 "openai/whisper-small.en",
                 "openai/whisper-large-v3-turbo",
+                "diarizers-community/whisper-small-scd",
             ],
             value="openai/whisper-base.en",
             label=(
-                "3. Stage 1: Whisper ASR Model "
-                "(`whisper-large-v3-turbo` for multilingual)"
+                "3. Stage 1: Whisper / Whisper-SCD ASR Model "
+                "(`whisper-small-scd` auto-used for hybrid-scd/t2d)"
             ),
         )
         lang_dd = gr.Dropdown(

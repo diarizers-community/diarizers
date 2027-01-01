@@ -1,10 +1,10 @@
-"""Precomputes Diarizers v1.1.0 multi-profile example outputs."""
+"""Precomputes Diarizers v2.0.0 multi-profile example outputs (Zero-Token)."""
 
 import json
 import os
 import sys
 import time
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 REPO_SRC = os.path.abspath(
     os.path.join(os.path.dirname(__file__), "..", "src")
@@ -34,6 +34,7 @@ def _build_profile_entry(
     ac_spks: list,
     t_diar: float,
     refiner: Optional[diarizers.DiarizationLMRefiner],
+    scd_events: Optional[List[float]] = None,
 ) -> dict:
   words_list = [w.word for w in word_segments]
   words_str = " ".join(words_list)
@@ -65,6 +66,7 @@ def _build_profile_entry(
           end=w.end,
           acoustic_speaker=s,
           speaker=s,
+          display_word=w.display_word,
       )
       for w, s in zip(word_segments, ac_spks)
   ]
@@ -86,6 +88,7 @@ def _build_profile_entry(
           end=w.end,
           acoustic_speaker=ac_s,
           speaker=fn_s,
+          display_word=w.display_word,
       )
       for w, ac_s, fn_s in zip(word_segments, ac_spks, lg_spks)
   ]
@@ -100,7 +103,7 @@ def _build_profile_entry(
       diarized_after_llm=after_lg_text,
   )
   changed = sum(1 for a, b in zip(ac_spks, lg_spks) if a != b)
-  return {
+  out = {
       "timings": {
           "asr_sec": round(t_asr, 2),
           "diar_sec": round(t_diar, 2),
@@ -111,7 +114,7 @@ def _build_profile_entry(
       "relabeled_words": changed,
       "words": [
           {
-              "word": w.word,
+              "word": w.display_word or w.word,
               "start": round(w.start, 3),
               "end": round(w.end, 3),
               "acoustic_speaker": ac_s,
@@ -130,6 +133,18 @@ def _build_profile_entry(
       "rttm_after": dt_post.to_rttm(),
       "srt_after": dt_post.to_srt(),
   }
+  if scd_events is not None:
+    out["scd_events"] = [round(float(t), 3) for t in scd_events]
+  return out
+
+
+def _assign_from_diarizer(diarizer_obj, word_segments, turns) -> list:
+  probs = getattr(diarizer_obj, "last_frame_probs", None)
+  if probs is not None:
+    return diarizers.assign_speakers_from_probs(
+        word_segments, probs, diarizer_obj.last_frame_dt
+    )
+  return diarizers.assign_speakers(word_segments, turns)
 
 
 def process_example(
@@ -142,56 +157,115 @@ def process_example(
     num_speakers: int,
     asr_model_name: str,
     asr_engine: diarizers.WhisperWordASR,
+    scd_asr_engine: diarizers.WhisperSCDASR,
     ecapa_diarizer: diarizers.ECAPASpectralDiarizer,
     flax_diarizer: diarizers.ECAPASpectralDiarizer,
+    fusion_diarizer: diarizers.ECAPASpectralDiarizer,
+    t2d_diarizer: diarizers.TurnToDiarizeDiarizer,
+    stream_diarizer: diarizers.StreamingDiarizer,
     ref_e4b: diarizers.DiarizationLMRefiner,
     ref_12b: diarizers.DiarizationLMRefiner,
 ) -> dict:
-  """Computes outputs across best-quality, max, fast, and acoustic-only."""
+  """Computes real v2.0.0 outputs across all 8 Apache-2.0 profiles."""
   base_dir = os.path.dirname(os.path.abspath(__file__))
   wav_path = os.path.join(base_dir, rel_wav_path)
+  n_spk = num_speakers if num_speakers > 0 else None
 
   t0 = time.time()
   word_segments = asr_engine(wav_path)
   t_asr = time.time() - t0
-  n_spk = num_speakers if num_speakers > 0 else None
+
+  t0_scd = time.time()
+  scd_words = scd_asr_engine(wav_path)
+  t_scd_asr = time.time() - t0_scd
+  scd_events = list(getattr(scd_asr_engine, "last_scd_events", []) or [])
+  scd_times = [ev.time_sec for ev in scd_events]
 
   t1 = time.time()
   turns_ecapa = ecapa_diarizer(wav_path, num_speakers=n_spk)
   t_ecapa = time.time() - t1
-  if ecapa_diarizer.last_frame_probs is not None:
-    ac_ecapa = diarizers.assign_speakers_from_probs(
-        word_segments,
-        ecapa_diarizer.last_frame_probs,
-        ecapa_diarizer.last_frame_dt,
-    )
-  else:
-    ac_ecapa = diarizers.assign_speakers(word_segments, turns_ecapa)
+  ac_ecapa = _assign_from_diarizer(ecapa_diarizer, word_segments, turns_ecapa)
 
   t2 = time.time()
   turns_flax = flax_diarizer(wav_path, num_speakers=n_spk)
   t_flax = time.time() - t2
-  if flax_diarizer.last_frame_probs is not None:
-    ac_flax = diarizers.assign_speakers_from_probs(
-        word_segments,
+  ac_flax = _assign_from_diarizer(flax_diarizer, word_segments, turns_flax)
+
+  t3 = time.time()
+  turns_fusion = fusion_diarizer(wav_path, num_speakers=n_spk)
+  t_fusion = time.time() - t3
+  ac_fusion = _assign_from_diarizer(
+      fusion_diarizer, word_segments, turns_fusion
+  )
+
+  # Hybrid-SCD: fuse FlaxSegment+FlaxSpeaker-XL posteriors with <st> boundaries
+  t_hyb0 = time.time()
+  if flax_diarizer.last_frame_probs is not None and scd_events:
+    fused_probs = diarizers.fuse_powerset_with_scd(
         flax_diarizer.last_frame_probs,
-        flax_diarizer.last_frame_dt,
+        frame_dt=flax_diarizer.last_frame_dt,
+        scd_events=scd_events,
+        acoustic_scd_probs=getattr(flax_diarizer, "last_scd_probs", None),
+    )
+    ac_hybrid = diarizers.assign_speakers_from_probs(
+        scd_words, fused_probs, flax_diarizer.last_frame_dt
     )
   else:
-    ac_flax = diarizers.assign_speakers(word_segments, turns_flax)
+    ac_hybrid = _assign_from_diarizer(flax_diarizer, scd_words, turns_flax)
+  t_hybrid = t_flax + (time.time() - t_hyb0)
+
+  # Turn-to-Diarize: Whisper-SCD <st> + FlaxSpeaker-XL + CL-Spectral
+  t4 = time.time()
+  turns_t2d = t2d_diarizer(
+      wav_path, num_speakers=n_spk, scd_events=scd_events or None
+  )
+  t_t2d = time.time() - t4
+  ac_t2d = diarizers.assign_speakers(scd_words, turns_t2d)
+
+  # Streaming: 0-lookahead causal FlaxSegment ONNX + online centroids
+  t5 = time.time()
+  turns_stream = stream_diarizer(wav_path, num_speakers=n_spk)
+  t_stream = time.time() - t5
+  ac_stream = _assign_from_diarizer(
+      stream_diarizer, word_segments, turns_stream
+  )
 
   profiles: Dict[str, dict] = {
       "best-quality": _build_profile_entry(
-          ex_id, word_segments, t_asr, ac_ecapa, t_ecapa, ref_12b
+          ex_id, word_segments, t_asr, ac_flax, t_flax, ref_12b
       ),
       "max": _build_profile_entry(
-          ex_id, word_segments, t_asr, ac_flax, t_flax, ref_12b
+          ex_id, word_segments, t_asr, ac_fusion, t_fusion, ref_12b
+      ),
+      "balanced": _build_profile_entry(
+          ex_id, word_segments, t_asr, ac_ecapa, t_ecapa, ref_12b
       ),
       "fast": _build_profile_entry(
           ex_id, word_segments, t_asr, ac_ecapa, t_ecapa, ref_e4b
       ),
       "acoustic-only": _build_profile_entry(
           ex_id, word_segments, t_asr, ac_ecapa, t_ecapa, None
+      ),
+      "hybrid-scd": _build_profile_entry(
+          ex_id,
+          scd_words,
+          t_scd_asr,
+          ac_hybrid,
+          t_hybrid,
+          ref_e4b,
+          scd_events=scd_times,
+      ),
+      "turn-to-diarize": _build_profile_entry(
+          ex_id,
+          scd_words,
+          t_scd_asr,
+          ac_t2d,
+          t_t2d,
+          None,
+          scd_events=scd_times,
+      ),
+      "streaming": _build_profile_entry(
+          ex_id, word_segments, t_asr, ac_stream, t_stream, None
       ),
   }
   primary = profiles[default_profile]
@@ -226,11 +300,25 @@ def main() -> None:
   asr_engine = diarizers.WhisperWordASR(
       model_name_or_path=asr_model, device="cpu"
   )
+  scd_asr_engine = diarizers.WhisperSCDASR(
+      model_name_or_path=diarizers.DEFAULT_WHISPER_SCD_MODEL, device="cpu"
+  )
   ecapa_diarizer = diarizers.ECAPASpectralDiarizer(
       preset=diarizers.UNIVERSAL_AUTO_PRESET, device="cpu"
   )
   flax_diarizer = diarizers.ECAPASpectralDiarizer(
-      preset=diarizers.FLAXSPEAKER_XL_PRESET, device="cpu"
+      preset=diarizers.FLAXSPEAKER_XL_DIAR_PRESET, device="cpu"
+  )
+  fusion_diarizer = diarizers.ECAPASpectralDiarizer(
+      preset=diarizers.FLAXSPEAKER_DIAR_ECAPA_FUSION_PRESET, device="cpu"
+  )
+  t2d_diarizer = diarizers.TurnToDiarizeDiarizer(
+      preset=diarizers.TURN_TO_DIARIZE_PRESET, device="cpu"
+  )
+  stream_diarizer = diarizers.StreamingDiarizer(
+      segmentation_model=diarizers.DEFAULT_FLAXSEGMENT_CAUSAL_MODEL,
+      encoder_name=diarizers.FLAXSEGMENT_CAUSAL_PRESET.encoder_name,
+      device="cpu",
   )
   ref_e4b = diarizers.DiarizationLMRefiner(
       model_path_or_repo=_resolve_model_source(diarizers.DEFAULT_LLM_MODEL_V2),
@@ -240,7 +328,9 @@ def main() -> None:
       prompt_config=diarizers.PromptConfig(use_locality_gate=True),
   )
   ref_12b = diarizers.DiarizationLMRefiner(
-      model_path_or_repo=_resolve_model_source(diarizers.DEFAULT_LLM_MODEL_12B),
+      model_path_or_repo=_resolve_model_source(
+          diarizers.DEFAULT_LLM_MODEL_12B
+      ),
       backend="gguf",
       n_ctx=2048,
       n_threads=8,
@@ -250,39 +340,52 @@ def main() -> None:
   examples = [
       process_example(
           ex_id="example_1_telephony",
-          title="Example 1: 2-Speaker Project Call (12B-v1 vs E4B-v2)",
+          title=(
+              "Example 1: 2-Speaker Project Call (Apache-2.0 FlaxSegment v2.0)"
+          ),
           description=(
-              "Two-speaker call where short-clip acoustic diarization merges "
-              "Turns 1 & 2; Best-Quality (Gemma-4-12B-v1) recovers all 3 "
-              "speaker turns cleanly."
+              "Two-speaker call evaluated across all 8 zero-token Apache-2.0 "
+              "v2.0.0 profiles (FlaxSegment powerset, Hybrid-SCD <st> fusion, "
+              "Turn-to-Diarize, 0-lookahead Streaming, and DiarizationLM)."
           ),
           rel_wav_path="examples/example_conversation.wav",
           default_profile="best-quality",
-          preset_name="Universal Auto (ECAPA powerset_ward)",
+          preset_name="FlaxSpeaker-XL-Diar-Adapt Auto (powerset_ward)",
           num_speakers=2,
           asr_model_name=asr_model,
           asr_engine=asr_engine,
+          scd_asr_engine=scd_asr_engine,
           ecapa_diarizer=ecapa_diarizer,
           flax_diarizer=flax_diarizer,
+          fusion_diarizer=fusion_diarizer,
+          t2d_diarizer=t2d_diarizer,
+          stream_diarizer=stream_diarizer,
           ref_e4b=ref_e4b,
           ref_12b=ref_12b,
       ),
       process_example(
           ex_id="example_2_meeting_3spk",
-          title="Example 2: 3-Speaker Engineering Sync (FlaxSpeaker-XL)",
+          title=(
+              "Example 2: 3-Speaker Engineering Sync (v2.0 All-Profiles)"
+          ),
           description=(
-              "Three-speaker engineering sync meeting comparing ECAPA vs "
-              "FlaxSpeaker SimAM-ERes2Conformer-XL powerset_ward and "
-              "LG-TPST vs Raw-TPST."
+              "Three-speaker engineering sync comparing zero-token "
+              "FlaxSegment with FlaxSpeaker-XL-Diar-Adapt, Dual-Encoder "
+              "Fusion, Whisper-SCD Hybrid-SCD, Turn-to-Diarize, and "
+              "Causal Streaming."
           ),
           rel_wav_path="examples/example_2_meeting_3spk.wav",
           default_profile="max",
-          preset_name="FlaxSpeaker-XL Auto (powerset_ward)",
+          preset_name="FlaxSpeaker-XL-Diar + ECAPA Fusion (powerset_ward)",
           num_speakers=3,
           asr_model_name=asr_model,
           asr_engine=asr_engine,
+          scd_asr_engine=scd_asr_engine,
           ecapa_diarizer=ecapa_diarizer,
           flax_diarizer=flax_diarizer,
+          fusion_diarizer=fusion_diarizer,
+          t2d_diarizer=t2d_diarizer,
+          stream_diarizer=stream_diarizer,
           ref_e4b=ref_e4b,
           ref_12b=ref_12b,
       ),
@@ -296,7 +399,11 @@ def main() -> None:
     for p_name, p_val in ex["profiles"].items():
       rel = p_val["relabeled_words"]
       tot = p_val["timings"]["total_sec"]
-      print(f"  [{p_name}] relabeled={rel}/{ex['word_count']} total={tot}s")
+      scd = len(p_val.get("scd_events", []))
+      print(
+          f"  [{p_name}] spks={p_val['detected_speakers']} "
+          f"relabeled={rel}/{len(p_val['words'])} scd={scd} total={tot}s"
+      )
 
 
 if __name__ == "__main__":

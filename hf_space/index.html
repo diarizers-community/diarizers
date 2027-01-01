@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Diarizers v1.4.0 — End-to-End Audio ASR, Forced Alignment, Diarization &amp; DiarizationLM Demo</title>
+  <title>Diarizers v2.0.0 — 100% Apache-2.0 Zero-Token ASR, FlaxSegment, Whisper-SCD &amp; DiarizationLM Demo</title>
   <style>
     :root {
       --bg: #f8fafc;
@@ -252,22 +252,22 @@
 <body>
   <div class="container">
     <div class="header">
-      <h1>🎙️ Diarizers v1.4.0 — End-to-End Audio ASR, Forced Alignment, Speaker Diarization &amp; DiarizationLM</h1>
+      <h1>🎙️ Diarizers v2.0.0 — 100% Apache-2.0 Zero-Token ASR, FlaxSegment, Whisper-SCD, Streaming &amp; DiarizationLM</h1>
       <p>
-        End-to-end open-source (Apache-2.0 / MIT) pipeline combining <b>Stage 1: Whisper ASR</b> (<code>WhisperWordASR</code>),
-        <b>Stage 1.5: Offline Word-Level Forced Alignment</b> (<code>Qwen/Qwen3-ForcedAligner-0.6B</code>, default in <code>best-quality</code>/<code>max</code>/<code>balanced</code>),
-        <b>Stage 2: Powerset-Masked Speaker Segmentation + Diarization-Trained FlaxSpeaker / ECAPA Embeddings + Auto-K Clustering</b> (<code>pyannote/segmentation-3.0</code> + <code>wq2012/univ_full_eres2conformer_xl_diar_adapt</code> / <code>speechbrain/spkrec-ecapa-voxceleb</code> + <code>powerset_ward</code>),
-        <b>Stage 3: Soft Posterior Word Alignment</b>,
-        <b>Stage 4: Multilingual DiarizationLM Post-Processing</b> (<code>DiarizationLM-Gemma-4-12B-v1</code> or <code>E4B-v2</code> + <code>LG-TPST</code>), and
-        <b>Overlap-Aware Hybrid RTTM</b> (<code>22.85%</code> Strict DER / <code>7.79%</code> NIST DER; exact continuous-time <code>DER</code>/<code>JER</code> evaluation).
+        End-to-end <b>100% Apache-2.0</b> (zero Hugging Face token required!) multilingual audio pipeline combining
+        <b>Stage 1: Whisper / Whisper-SCD ASR</b> (<code>WhisperWordASR</code> / <code>diarizers-community/whisper-small-scd</code> with timestamp-safe <code>&lt;st&gt;</code>),
+        <b>Stage 2: Zero-Token 50 Hz FlaxSegment Powerset + Causal Streaming Segmentation</b> (<code>wq2012/flaxsegment-whisper-tiny-enc-powerset</code> beating gated <code>pyannote/segmentation-3.0</code> 3-for-3 on MLS-8, AMI IHM &amp; AMI SDM; 8.08 MB INT8 <code>eres2-conformer</code>; 0-lookahead <code>fbank-conformer-causal</code>) + <code>FlaxSpeaker-XL-Diar-Adapt</code> / <code>ECAPA</code> + <code>powerset_ward</code> / <code>Hybrid-SCD</code> / <code>Turn-to-Diarize</code>,
+        and <b>Stage 4: Multilingual DiarizationLM</b> (<code>Gemma-4-12B-v1</code> or <code>E4B-v2</code> + <code>LG-TPST</code> + Overlap-Aware Hybrid RTTM).
       </p>
       <div class="badges">
-        <a class="badge-link" href="https://github.com/diarizers-community/diarizers" target="_blank">💻 GitHub (diarizers-community/diarizers)</a>
+        <a class="badge-link" href="https://github.com/diarizers-community/diarizers" target="_blank">💻 GitHub (diarizers v2.0.0)</a>
         <a class="badge-link" href="https://pypi.org/project/diarizers/" target="_blank">📦 PyPI (pip install -U diarizers)</a>
-        <a class="badge-link" href="https://huggingface.co/diarizers-community/DiarizationLM-Gemma-4-12B-v1" target="_blank">🤗 Best Quality: Gemma-4-12B-v1</a>
-        <a class="badge-link" href="https://huggingface.co/diarizers-community/DiarizationLM-Gemma-4-E4B-v2" target="_blank">⚡ Fast CPU: Gemma-4-E4B-v2</a>
-        <a class="badge-link" href="https://huggingface.co/spaces/diarizers-community/DiarizationLM-GGUF" target="_blank">💬 Text-Only DiarizationLM-GGUF Demo</a>
-        <a class="badge-link" href="https://arxiv.org/abs/2401.03506" target="_blank">📄 DiarizationLM Paper (arXiv:2401.03506)</a>
+        <a class="badge-link" href="https://github.com/wq2012/FlaxSegment" target="_blank">🧩 FlaxSegment (Apache-2.0)</a>
+        <a class="badge-link" href="https://huggingface.co/collections/wq2012/flaxsegment" target="_blank">🤗 HF FlaxSegment (8 Models)</a>
+        <a class="badge-link" href="https://huggingface.co/collections/diarizers-community/whisper-scd" target="_blank">🔀 HF Whisper-SCD (5 Models)</a>
+        <a class="badge-link" href="https://huggingface.co/diarizers-community/DiarizationLM-Gemma-4-12B-v1" target="_blank">🧠 Gemma-4-12B-v1</a>
+        <a class="badge-link" href="https://huggingface.co/diarizers-community/DiarizationLM-Gemma-4-E4B-v2" target="_blank">⚡ Gemma-4-E4B-v2</a>
+        <a class="badge-link" href="https://huggingface.co/spaces/diarizers-community/DiarizationLM-GGUF" target="_blank">💬 Text-Only GGUF Demo</a>
       </div>
     </div>
 
@@ -285,22 +285,26 @@
 
         <div class="field">
           <label for="profileSelect">2. Pipeline Quality / Speed Profile (<code>--profile</code>)</label>
-          <div class="hint">Switch instantly on built-in examples to compare best-quality (FlaxSpeaker-XL-Diar + 12B), max (Dual-Encoder Fusion + 12B), balanced (ECAPA + 12B), fast (E4B-v2), and acoustic-only.</div>
+          <div class="hint">Switch instantly on built-in examples to compare all 8 Apache-2.0 v2.0.0 profiles (FlaxSegment offline powerset, Hybrid-SCD &lt;st&gt; fusion, Turn-to-Diarize, and 0-lookahead Streaming).</div>
           <select id="profileSelect">
-            <option value="best-quality">best-quality — FlaxSpeaker-XL-Diar + Qwen3-Align + Gemma-4-12B-v1 (3.52% WDER, 22.82% Strict DER, Default)</option>
-            <option value="max">max — FlaxSpeaker-XL-Diar + ECAPA + Qwen3-Align + Gemma-4-12B-v1 (3.47% WDER, 22.85% Strict DER)</option>
-            <option value="balanced">balanced — ECAPA + Qwen3-Align + Gemma-4-12B-v1 (3.54% WDER, 23.12% Strict DER)</option>
-            <option value="fast">fast — ECAPA + Gemma-4-E4B-v2 (4.13% WDER, 2x faster LLM, ~7.6 GiB RAM)</option>
-            <option value="acoustic-only">acoustic-only — ECAPA powerset_ward (5.65% WDER, 23.19% Strict DER, &lt;2 GiB RAM)</option>
+            <option value="best-quality">best-quality — FlaxSegment + FlaxSpeaker-XL-Diar + Gemma-4-12B-v1 (Default Apache-2.0)</option>
+            <option value="max">max — FlaxSegment + FlaxSpeaker-XL-Diar + ECAPA Fusion + Gemma-4-12B-v1</option>
+            <option value="balanced">balanced — FlaxSegment + ECAPA + Gemma-4-12B-v1 (19.07% AMI IHM Strict DER)</option>
+            <option value="fast">fast — FlaxSegment + ECAPA + Gemma-4-E4B-v2 (~7.6 GiB RAM)</option>
+            <option value="acoustic-only">acoustic-only — FlaxSegment + ECAPA powerset_ward (12.66% MLS-8, &lt;2 GiB RAM)</option>
+            <option value="hybrid-scd">hybrid-scd — FlaxSegment + Whisper-SCD &lt;st&gt; Fusion + FlaxSpeaker-XL + E4B-v2 (6.86% WDER)</option>
+            <option value="turn-to-diarize">turn-to-diarize — Whisper-SCD &lt;st&gt; + FlaxSpeaker-XL + Cannot-Link Spectral (No Segmenter)</option>
+            <option value="streaming">streaming — Causal FlaxSegment ONNX (0-Lookahead) + StreamingDiarizer (2.9x RT CPU)</option>
           </select>
         </div>
 
         <div class="field">
-          <label for="asrSelect">3. Stage 1 — Whisper ASR Model</label>
+          <label for="asrSelect">3. Stage 1 — Whisper / Whisper-SCD ASR Model</label>
           <select id="asrSelect">
             <option value="openai/whisper-base.en">openai/whisper-base.en (Fast CPU Default)</option>
             <option value="openai/whisper-small.en">openai/whisper-small.en (Balanced CPU)</option>
-            <option value="openai/whisper-large-v3-turbo">openai/whisper-large-v3-turbo (Full Benchmark Frontend)</option>
+            <option value="openai/whisper-large-v3-turbo">openai/whisper-large-v3-turbo (Full Multilingual Frontend)</option>
+            <option value="diarizers-community/whisper-small-scd">diarizers-community/whisper-small-scd (Apache-2.0 Joint ASR + &lt;st&gt; SCD)</option>
           </select>
         </div>
 
@@ -343,7 +347,7 @@
         <div class="status-bar" id="statusBar">Loading built-in conversation examples...</div>
 
         <div class="field">
-          <label>Before DiarizationLM (Acoustic Baseline: Whisper + PyanNet Powerset + ECAPA / FlaxSpeaker)</label>
+          <label>Before DiarizationLM (Acoustic Baseline: FlaxSegment Apache-2.0 / Whisper-SCD / Streaming)</label>
           <div class="result-box before" id="beforeBox"></div>
         </div>
 
@@ -433,8 +437,11 @@
     const ASR_MODEL_MAP = {
       "openai/whisper-base.en": "Xenova/whisper-base.en",
       "openai/whisper-small.en": "Xenova/whisper-small.en",
-      "openai/whisper-large-v3-turbo": "Xenova/whisper-small.en"
+      "openai/whisper-large-v3-turbo": "Xenova/whisper-small.en",
+      "diarizers-community/whisper-small-scd": "Xenova/whisper-small.en"
     };
+
+    const NO_LLM_PROFILES = new Set(["acoustic-only", "turn-to-diarize", "streaming"]);
 
     let BUILTIN_EXAMPLES = [];
     let currentSource = { type: "builtin", index: 0, file: null };
@@ -823,7 +830,7 @@
       const profKey = profileSelect.value || ex.default_profile || "best-quality";
       const lookupKey = profKey === "balanced" ? "best-quality" : profKey;
       const pData = (ex.profiles && (ex.profiles[profKey] || ex.profiles[lookupKey])) || ex;
-      const useLlm = (profKey !== "acoustic-only") && useLlmCheck.checked;
+      const useLlm = !NO_LLM_PROFILES.has(profKey) && useLlmCheck.checked;
       const useLg = useLgCheck.checked;
       const words = pData.words.map((w) => w.word);
       const acSpks = pData.words.map((w) => w.acoustic_speaker);
@@ -836,12 +843,16 @@
         parseFloat(pData.timings.diar_sec) +
         (useLlm ? parseFloat(pData.timings.llm_sec) : 0.0)
       ).toFixed(2);
+      const scdTag = (Array.isArray(pData.scd_events) && pData.scd_events.length > 0)
+        ? ` | <st> SCD Events: ${pData.scd_events.length}`
+        : "";
+      const nWords = words.length;
 
       statusBar.textContent =
         `Completed in ${effTotal}s (ASR: ${pData.timings.asr_sec}s, ` +
         `Diarization: ${pData.timings.diar_sec}s, DiarizationLM: ${useLlm ? pData.timings.llm_sec + "s" : "disabled"}) | ` +
-        `Profile: ${profKey} | Words: ${ex.word_count} | Speakers: ${new Set(activeSpks).size} | ` +
-        `Relabeled: ${changed}/${ex.word_count} | Mode: ${!useLlm ? "Acoustic Only" : (useLg ? "LG-TPST" : "Raw-TPST")}`;
+        `Profile: ${profKey}${scdTag} | Words: ${nWords} | Speakers: ${new Set(activeSpks).size} | ` +
+        `Relabeled: ${changed}/${nWords} | Mode: ${!useLlm ? (profKey === "streaming" ? "0-Lookahead Streaming" : (profKey === "turn-to-diarize" ? "Turn-to-Diarize" : "Acoustic Only")) : (useLg ? "LG-TPST" : "Raw-TPST")}`;
 
       beforeBox.innerHTML = renderDiarizedHtml(words, acSpks);
       afterBox.innerHTML = renderDiarizedHtml(words, activeSpks, acSpks);
@@ -1280,7 +1291,7 @@
     function renderLiveResult(res) {
       if (!res) return;
       const profKey = profileSelect.value || "best-quality";
-      const useLlm = (profKey !== "acoustic-only") && useLlmCheck.checked;
+      const useLlm = !NO_LLM_PROFILES.has(profKey) && useLlmCheck.checked;
       const useLg = useLgCheck.checked;
       const { wordObjs, words, acSpks, rawLlmSpks, tAsr, tDiar, tLlm, reqNumSpk } = res;
       const lgSpks = applyLocalityGatedSpeakerTransferJS(acSpks, rawLlmSpks, 5, 15, 15);
@@ -1310,7 +1321,7 @@
         const presetName = presetSelect.value;
         const presetCfg = PRESET_CONFIGS[presetName] || PRESET_CONFIGS["Universal Auto (ECAPA powerset_ward)"];
         const reqNumSpk = parseInt(numSpkRange.value, 10);
-        const useLlm = (profKey !== "acoustic-only") && useLlmCheck.checked;
+        const useLlm = !NO_LLM_PROFILES.has(profKey) && useLlmCheck.checked;
         const useLg = useLgCheck.checked;
 
         const wav16k = await decodeAudio16k(fileOrUrl);
@@ -1366,8 +1377,8 @@
         const t2 = performance.now();
         let rawLlmSpks = null;
         if (useLlm) {
-          const modelLabel = profKey === "fast" ? "DiarizationLM-Gemma-4-E4B-v2" : "DiarizationLM-Gemma-4-12B-v1";
-          const timeoutMs = profKey === "fast" ? 22000 : 40000;
+          const modelLabel = (profKey === "fast" || profKey === "hybrid-scd") ? "DiarizationLM-Gemma-4-E4B-v2" : "DiarizationLM-Gemma-4-12B-v1";
+          const timeoutMs = (profKey === "fast" || profKey === "hybrid-scd") ? 22000 : 40000;
           statusBar.textContent = `[Stage 4/4] Running ${modelLabel} (${profKey}) + ${useLg ? "LG-TPST" : "Raw-TPST"}...`;
           try {
             const promptText = words.map((w, i) => (i === 0 || acSpks[i] !== acSpks[i - 1]) ? `<speaker:${acSpks[i]}> ${w}` : w).join(" ");
@@ -1423,13 +1434,20 @@
 
     function expectedPresetForProfile(profVal) {
       if (profVal === "max") return "FlaxSpeaker-XL-Diar + ECAPA Fusion (powerset_ward)";
-      if (profVal === "best-quality") return "FlaxSpeaker-XL-Diar-Adapt Auto (powerset_ward)";
+      if (profVal === "best-quality" || profVal === "hybrid-scd" || profVal === "turn-to-diarize") {
+        return "FlaxSpeaker-XL-Diar-Adapt Auto (powerset_ward)";
+      }
       return "Universal Auto (ECAPA powerset_ward)";
     }
 
     profileSelect.addEventListener("change", () => {
       if (currentSource.type === "builtin") {
         presetSelect.value = expectedPresetForProfile(profileSelect.value);
+        if (profileSelect.value === "hybrid-scd" || profileSelect.value === "turn-to-diarize") {
+          asrSelect.value = "diarizers-community/whisper-small-scd";
+        } else {
+          asrSelect.value = BUILTIN_EXAMPLES[currentSource.index]?.asr_model || "openai/whisper-base.en";
+        }
       }
       if (lastLiveResult) {
         if (currentSource.file) {
