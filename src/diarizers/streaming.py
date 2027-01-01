@@ -41,12 +41,15 @@ class StreamingConfig:
   min_active_prob: float = 0.45
   overlap_threshold: float = 0.55
   min_embed_sec: float = 0.35
-  cosine_threshold: float = 0.55
+  target_embed_sec: float = 2.00
+  min_spawn_sec: float = 1.00
+  cosine_threshold: float = 0.22
   min_speakers: int = 1
   max_speakers: int = 8
-  centroid_ema: float = 0.20
+  centroid_ema: float = 0.12
   recluster_interval_chunks: int = 10
-  ward_merge_threshold: float = 0.65
+  ward_merge_threshold: float = 0.50
+  min_cluster_weight: float = 3.0
   max_history_embeddings: int = 200
   allow_overlap: bool = True
 
@@ -102,6 +105,7 @@ class StreamingDiarizer:
     self._processed_samples: int = 0
     self._chunk_index: int = 0
     self._centroids: List[np.ndarray] = []
+    self._active_mask: List[bool] = []
     self._centroid_weights: List[float] = []
     self._history_embs: List[np.ndarray] = []
     self._history_weights: List[float] = []
@@ -119,6 +123,7 @@ class StreamingDiarizer:
     self._processed_samples = 0
     self._chunk_index = 0
     self._centroids = []
+    self._active_mask = []
     self._centroid_weights = []
     self._history_embs = []
     self._history_weights = []
@@ -130,7 +135,7 @@ class StreamingDiarizer:
 
   @property
   def num_speakers(self) -> int:
-    return len(self._centroids)
+    return sum(1 for active in self._active_mask if active)
 
   def _ensure_segmentation_model(self) -> Any:
     if self._seg_mod is not None:
@@ -274,61 +279,85 @@ class StreamingDiarizer:
     local_slots = sorted(local_embs.keys())
     mapping: Dict[int, int] = {}
 
-    if not self._centroids:
+    active_gids = [
+        i for i, active in enumerate(self._active_mask) if active
+    ]
+    if not active_gids:
       for sl in local_slots:
         emb, dur = local_embs[sl]
-        if len(self._centroids) < max_k:
+        if len(active_gids) < max_k:
           gid = len(self._centroids)
           self._centroids.append(emb.copy())
+          self._active_mask.append(True)
           self._centroid_weights.append(dur)
+          active_gids.append(gid)
         else:
-          gid = 0
+          gid = active_gids[0]
         mapping[sl] = gid
         self._record_history(emb, dur, gid)
       return mapping
 
-    # Score all local embeddings against existing centroids via Hungarian match
-    c_mat = np.stack(self._centroids, axis=0)  # (K, D)
+    # Score all local embeddings against active centroids via Hungarian match
+    c_mat = np.stack([self._centroids[g] for g in active_gids], axis=0)
     l_mat = np.stack([local_embs[sl][0] for sl in local_slots], axis=0)
-    sim = l_mat @ c_mat.T  # (L, K)
+    sim = l_mat @ c_mat.T  # (L, K_active)
     n_l, n_k = sim.shape
 
     assigned_gids = set()
     if n_l <= n_k:
       ri, ci = optimize.linear_sum_assignment(sim, maximize=True)
-      pairs = [(local_slots[int(r)], int(c), float(sim[r, c]))
+      pairs = [(local_slots[int(r)], active_gids[int(c)], float(sim[r, c]))
                for r, c in zip(ri, ci)]
     else:
       pairs = []
       for r_i, sl in enumerate(local_slots):
         best_c = int(np.argmax(sim[r_i]))
-        pairs.append((sl, best_c, float(sim[r_i, best_c])))
+        pairs.append((sl, active_gids[best_c], float(sim[r_i, best_c])))
+
+    def _alloc_slot(emb_vec: np.ndarray, dur_val: float) -> Optional[int]:
+      """Allocates an inactive slot or appends, strictly capped at max_k."""
+      for idx_s, active in enumerate(self._active_mask):
+        if not active and idx_s < max_k:
+          self._centroids[idx_s] = emb_vec.copy()
+          self._active_mask[idx_s] = True
+          self._centroid_weights[idx_s] = dur_val
+          return idx_s
+      if len(self._centroids) < max_k:
+        gid_new = len(self._centroids)
+        self._centroids.append(emb_vec.copy())
+        self._active_mask.append(True)
+        self._centroid_weights.append(dur_val)
+        return gid_new
+      return None
 
     for sl, cand_gid, score in pairs:
       emb, dur = local_embs[sl]
-      if (
-          score < self.config.cosine_threshold
-          and len(self._centroids) < max_k
-      ):
-        new_gid = len(self._centroids)
-        self._centroids.append(emb.copy())
-        self._centroid_weights.append(dur)
+      n_active = sum(1 for a in self._active_mask if a)
+      can_spawn = (
+          dur >= float(self.config.min_spawn_sec)
+          and n_active < max_k
+      )
+      if score < self.config.cosine_threshold and can_spawn:
+        new_gid = _alloc_slot(emb, dur)
+        if new_gid is None:
+          new_gid = cand_gid
         mapping[sl] = new_gid
         assigned_gids.add(new_gid)
         self._record_history(emb, dur, new_gid)
       else:
         gid = cand_gid
-        if gid in assigned_gids and len(self._centroids) < max_k:
-          gid = len(self._centroids)
-          self._centroids.append(emb.copy())
-          self._centroid_weights.append(dur)
-        else:
-          # EMA centroid update
-          ema = max(0.01, min(0.95, float(self.config.centroid_ema)))
-          updated = (1.0 - ema) * self._centroids[gid] + ema * emb
-          nrm = max(1e-12, float(np.linalg.norm(updated)))
-          self._centroids[gid] = (updated / nrm).astype(np.float32)
-          self._centroid_weights[gid] += dur
+        if gid in assigned_gids and can_spawn:
+          alt_gid = _alloc_slot(emb, dur)
+          if alt_gid is not None:
+            gid = alt_gid
+        if gid not in assigned_gids or gid == cand_gid:
+          # EMA centroid update only on confident matches to avoid drift
+          if score >= 0.5 * self.config.cosine_threshold:
+            ema = max(0.01, min(0.95, float(self.config.centroid_ema)))
+            updated = (1.0 - ema) * self._centroids[gid] + ema * emb
+            nrm = max(1e-12, float(np.linalg.norm(updated)))
+            self._centroids[gid] = (updated / nrm).astype(np.float32)
+            self._centroid_weights[gid] += dur
         mapping[sl] = gid
         assigned_gids.add(gid)
         self._record_history(emb, dur, gid)
@@ -360,12 +389,14 @@ class StreamingDiarizer:
 
     embs = np.stack(self._history_embs, axis=0)
     weights = np.asarray(self._history_weights, dtype=np.float32)
+    total_w = float(np.sum(weights))
+    min_w = min(float(self.config.min_cluster_weight), 0.15 * total_w)
     labels = spectral.ward_cluster_auto_k(
         embs,
         min_clusters=self.config.min_speakers,
         max_clusters=self.config.max_speakers,
         merge_threshold=self.config.ward_merge_threshold,
-        min_cluster_weight=0.0,
+        min_cluster_weight=min_w,
         weights=weights,
         num_clusters=fixed_num_speakers,
     )
@@ -375,21 +406,39 @@ class StreamingDiarizer:
     if new_cents.shape[0] == 0:
       return False
 
-    old_mat = np.stack(self._centroids, axis=0)
+    active_gids = [
+        i for i, active in enumerate(self._active_mask) if active
+    ]
+    if not active_gids:
+      active_gids = list(range(len(self._centroids)))
+    old_mat = np.stack([self._centroids[g] for g in active_gids], axis=0)
     sim = new_cents @ old_mat.T  # (K_new, K_old)
     ri, ci = optimize.linear_sum_assignment(sim, maximize=True)
 
-    stabilized: List[np.ndarray] = [c.copy() for c in self._centroids]
+    # Retire over-spawned duplicate centroids while keeping surviving speaker
+    # IDs stable via Hungarian assignment!
+    new_active = [False] * len(self._centroids)
     matched_new = set()
     for r_i, c_i in zip(ri, ci):
-      stabilized[int(c_i)] = new_cents[int(r_i)]
+      gid = active_gids[int(c_i)]
+      self._centroids[gid] = new_cents[int(r_i)]
+      new_active[gid] = True
       matched_new.add(int(r_i))
     for r_i in range(new_cents.shape[0]):
-      if r_i not in matched_new and len(stabilized) < self.config.max_speakers:
-        stabilized.append(new_cents[r_i])
-    self._centroids = stabilized
-    while len(self._centroid_weights) < len(self._centroids):
-      self._centroid_weights.append(1.0)
+      if r_i not in matched_new and sum(new_active) < self.config.max_speakers:
+        placed = False
+        for idx_s, act in enumerate(new_active):
+          if not act and idx_s < self.config.max_speakers:
+            self._centroids[idx_s] = new_cents[r_i]
+            new_active[idx_s] = True
+            self._centroid_weights[idx_s] = 1.0
+            placed = True
+            break
+        if not placed and len(self._centroids) < self.config.max_speakers:
+          self._centroids.append(new_cents[r_i])
+          new_active.append(True)
+          self._centroid_weights.append(1.0)
+    self._active_mask = new_active
     return True
 
   def process_chunk(
@@ -414,7 +463,7 @@ class StreamingDiarizer:
           turns=[],
           frame_probs=np.zeros((0, max(1, len(self._centroids))), np.float32),
           frame_dt=self.last_frame_dt,
-          num_speakers=len(self._centroids),
+          num_speakers=self.num_speakers,
           reclustered=False,
       )
 
@@ -438,26 +487,63 @@ class StreamingDiarizer:
     tail_cls = cls_arg[-n_chunk_frames:]
     tail_ml = ml_soft[-n_chunk_frames:]
 
-    # Extract clean single-speaker tracks inside this chunk
+    # Extract clean single-speaker tracks inside this chunk, optionally
+    # borrowing contiguous same-slot causal past frames up to target_embed_sec
+    # (zero future lookahead) for higher-SNR short-chunk speaker embeddings.
     local_embs: Dict[int, Tuple[np.ndarray, float]] = {}
     min_f = max(
         1, int(round(self.config.min_embed_sec / max(1e-6, frame_dt)))
     )
+    target_f = max(
+        min_f,
+        int(round(self.config.target_embed_sec / max(1e-6, frame_dt))),
+    )
     samp_per_f = max(1, int(round(frame_dt * sr)))
+    ctx_len = int(len(self._context_audio))
+    tail_offset_f = len(cls_arg) - n_chunk_frames
     for sl in (0, 1, 2):
       clean_idx = np.where(tail_cls == (sl + 1))[0]
+      used_soft = False
       if len(clean_idx) < min_f:
-        # Also allow high-probability single-speaker frames if powerset argmax
-        # didn't hit exact clean class on synthetic/noisy segments.
         clean_idx = np.where(tail_ml[:, sl] >= self.config.min_active_prob)[0]
+        used_soft = True
       if len(clean_idx) < min_f:
         continue
+
+      # Gather global context indices for this chunk's active frames
+      ctx_indices = [tail_offset_f + int(fi) for fi in clean_idx]
+      # If chunk track is shorter than target_embed_sec, walk backward
+      # contiguously inside strictly past context for the same local slot
+      # (stopping on any >=0.25s silence/turn gap).
+      if len(ctx_indices) < target_f and ctx_indices[0] > 0:
+        max_gap_f = max(1, int(round(0.25 / max(1e-6, frame_dt))))
+        borrowed: List[int] = []
+        gap = 0
+        f_cur = ctx_indices[0] - 1
+        while f_cur >= 0 and (len(ctx_indices) + len(borrowed)) < target_f:
+          is_same = (
+              (ml_soft[f_cur, sl] >= self.config.min_active_prob)
+              if used_soft
+              else (int(cls_arg[f_cur]) == (sl + 1))
+          )
+          if is_same:
+            borrowed.append(f_cur)
+            gap = 0
+          else:
+            gap += 1
+            if gap > max_gap_f:
+              break
+          f_cur -= 1
+        if borrowed:
+          borrowed.reverse()
+          ctx_indices = borrowed + ctx_indices
+
       pieces = [
-          chunk[
-              min(chunk_len, int(fi) * samp_per_f):
-              min(chunk_len, (int(fi) + 1) * samp_per_f)
+          self._context_audio[
+              min(ctx_len, int(fi) * samp_per_f):
+              min(ctx_len, (int(fi) + 1) * samp_per_f)
           ]
-          for fi in clean_idx
+          for fi in ctx_indices
       ]
       seg_wav = (
           np.concatenate([p for p in pieces if p.size > 0])
@@ -466,7 +552,10 @@ class StreamingDiarizer:
       )
       if seg_wav.size >= int(0.1 * sr):
         emb = self._encode_segment(seg_wav)
-        local_embs[sl] = (emb, float(len(clean_idx)) * frame_dt)
+        # Store effective clean audio duration (including contiguous causal
+        # context up to target_embed_sec) so spawn confidence reflects real SNR.
+        eff_dur = float(len(ctx_indices)) * frame_dt
+        local_embs[sl] = (emb, eff_dur)
 
     max_k = num_speakers if num_speakers is not None else None
     local_to_global = self._assign_online_speakers(
@@ -479,10 +568,19 @@ class StreamingDiarizer:
         chunk_probs[:, gid] = np.maximum(chunk_probs[:, gid], tail_ml[:, sl])
 
     # Fallback assignment for short active blips without extracted embedding
-    if not local_to_global and len(self._centroids) > 0:
+    if not local_to_global and self.num_speakers > 0:
       max_act = np.max(tail_ml, axis=1)
       if float(np.max(max_act)) >= self.config.min_active_prob:
-        last_gid = self._history_spk_ids[-1] if self._history_spk_ids else 0
+        active_gids = [
+            i for i, active in enumerate(self._active_mask) if active
+        ]
+        last_gid = (
+            self._history_spk_ids[-1]
+            if self._history_spk_ids
+            else active_gids[0]
+        )
+        if last_gid not in active_gids:
+          last_gid = active_gids[0]
         chunk_probs[:, min(last_gid, n_k - 1)] = max_act
 
     raw_turns = diarization.probs_to_rttm_turns(
@@ -525,7 +623,7 @@ class StreamingDiarizer:
         turns=chunk_turns,
         frame_probs=chunk_probs,
         frame_dt=frame_dt,
-        num_speakers=len(self._centroids),
+        num_speakers=self.num_speakers,
         reclustered=reclustered,
     )
 

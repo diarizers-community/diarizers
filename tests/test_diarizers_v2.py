@@ -709,6 +709,7 @@ class TestStreamingDiarizer(unittest.TestCase):
     results = list(sd.stream(packets))
     self.assertEqual(len(results), 12)
     self.assertEqual(sd.num_speakers, 2)
+    self.assertLessEqual(len(sd._centroids), cfg.max_speakers)
     self.assertTrue(any(r.reclustered for r in results))
 
     all_turns = sd.get_all_turns()
