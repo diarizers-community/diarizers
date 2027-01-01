@@ -1,18 +1,21 @@
 cff-version: 1.2.0
 message: >-
-  If you use diarizers v2.0.0, FlaxSegment, ScdLoss, Turn-to-Diarize, or
-  DiarizationLM in your research, please cite the following works.
+  If you use diarizers v2.0.0, FlaxSegment, ScdLoss, Whisper-SCD,
+  Turn-to-Diarize, or DiarizationLM in your research, please cite the following
+  works.
 title: "diarizers: 100% Apache-2.0 Open-Source ASR, Speaker Diarization, Streaming, and DiarizationLM"
 version: "2.0.0"
-date-released: "2026-12-31"
+date-released: "2027-01-01"
 license: Apache-2.0
 repository-code: "https://github.com/diarizers-community/diarizers"
-url: "https://github.com/diarizers-community/diarizers"
+url: "https://huggingface.co/diarizers-community"
 authors:
   - family-names: Akesbi
     given-names: Kamil
   - family-names: Wang
     given-names: Quan
+    email: quanw@google.com
+    orcid: "https://orcid.org/0000-0001-5483-0243"
   - family-names: Gandhi
     given-names: Sanchit
 keywords:
@@ -22,36 +25,43 @@ keywords:
   - FlaxSpeaker
   - Turn-to-Diarize
   - ScdLoss
+  - Whisper-SCD
   - DiarizationLM
+  - forced alignment
   - streaming diarization
   - Apache-2.0
+preferred-citation:
+  type: conference-paper
+  title: "DiarizationLM: Speaker Diarization Post-Processing with Large Language Models"
+  authors:
+    - family-names: Wang
+      given-names: Quan
+      email: quanw@google.com
+      orcid: "https://orcid.org/0000-0001-5483-0243"
+    - family-names: Huang
+      given-names: Yiling
+    - family-names: Zhao
+      given-names: Guanlong
+    - family-names: Clark
+      given-names: Evan
+    - family-names: Xia
+      given-names: Wei
+    - family-names: Liao
+      given-names: Hank
+  collection-title: "Proceedings of Interspeech"
+  year: 2024
+  url: "https://arxiv.org/abs/2401.03506"
+  identifiers:
+    - type: other
+      value: "arXiv:2401.03506"
+      description: "arXiv e-print"
 references:
-  - type: conference-paper
-    title: "DiarizationLM: Speaker Diarization Post-Processing with Large Language Models"
-    authors:
-      - family-names: Wang
-        given-names: Quan
-      - family-names: Huang
-        given-names: Yiling
-      - family-names: Zhao
-        given-names: Guanlong
-      - family-names: Clark
-        given-names: Evan
-      - family-names: Xia
-        given-names: Wei
-      - family-names: Liao
-        given-names: Hank
-    collection-title: "Proceedings of Interspeech"
-    year: 2024
-    identifiers:
-      - type: other
-        value: "arXiv:2401.03506"
-        description: "arXiv e-print"
   - type: article
     title: "FlaxSpeaker: An Open-Source Speaker Verification Framework in JAX and Flax"
     authors:
       - family-names: Wang
         given-names: Quan
+        orcid: "https://orcid.org/0000-0001-5483-0243"
     journal: "arXiv preprint arXiv:2612.45261"
     year: 2026
     identifiers:
