@@ -53,7 +53,10 @@ FLAXSEGMENT_ARCHITECTURES = (
 )
 
 DEFAULT_FLAXSEGMENT_MODEL = (
-    "diarizers-community/flaxsegment-fbank-conformer-base"
+    "diarizers-community/flaxsegment-whisper-tiny-enc-powerset"
+)
+DEFAULT_FLAXSEGMENT_EDGE_MODEL = (
+    "diarizers-community/flaxsegment-eres2-conformer"
 )
 DEFAULT_FLAXSEGMENT_SMALL_MODEL = (
     "diarizers-community/flaxsegment-fbank-conformer-small"

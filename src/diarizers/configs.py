@@ -44,7 +44,10 @@ DEFAULT_ASR_MODEL = "openai/whisper-large-v3-turbo"
 DEFAULT_WHISPER_SCD_MODEL = "diarizers-community/whisper-large-v3-turbo-scd"
 DEFAULT_FORCED_ALIGNER_MODEL = "Qwen/Qwen3-ForcedAligner-0.6B"
 DEFAULT_FLAXSEGMENT_MODEL = (
-    "diarizers-community/flaxsegment-fbank-conformer-base"
+    "diarizers-community/flaxsegment-whisper-tiny-enc-powerset"
+)
+DEFAULT_FLAXSEGMENT_EDGE_MODEL = (
+    "diarizers-community/flaxsegment-eres2-conformer"
 )
 DEFAULT_FLAXSEGMENT_SMALL_MODEL = (
     "diarizers-community/flaxsegment-fbank-conformer-small"

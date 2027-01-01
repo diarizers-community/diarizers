@@ -14,7 +14,7 @@
 
 **`diarizers`** (`v2.0.0`) is a unified, self-contained **100% Apache-2.0** (zero Hugging Face token required out of the box!) Python library and CLI for end-to-end **multilingual speaker-attributed ASR, offline & streaming diarization, speaker-change detection, and DiarizationLM**:
 
-1. **Zero-Token Apache-2.0 `FlaxSegment` (`diarizers.flaxsegment_backend`)**: Standalone pure-PyTorch + optional zero-PyTorch ONNX (`onnxruntime`) loader supporting all 5 `FlaxSegment` 50 Hz (500 frames / 10s) powerset + `<st>` SCD architectures (`fbank_conformer_base`, `fbank_conformer_small`, `fbank_conformer_causal`, `sincnet_bilstm`, `eres2_conformer_seg`), replacing gated `pyannote/segmentation-3.0` as the new default while keeping `segmentation_model="pyannote/segmentation-3.0"` 100% backward-compatible.
+1. **Zero-Token Apache-2.0 `FlaxSegment` (`diarizers.flaxsegment_backend`)**: Standalone pure-PyTorch + optional zero-PyTorch ONNX (`onnxruntime`) loader supporting all 6 `FlaxSegment` 50 Hz (500 frames / 10s) powerset + `<st>` SCD architectures (`whisper_enc_powerset`, `eres2_conformer_seg`, `fbank_conformer_base`, `fbank_conformer_small`, `fbank_conformer_causal`, `sincnet_bilstm`), replacing gated `pyannote/segmentation-3.0` as the new default (`flaxsegment-whisper-tiny-enc-powerset`) while keeping `segmentation_model="pyannote/segmentation-3.0"` 100% backward-compatible.
 2. **Open `ScdLoss`, `Whisper-SCD` & `Turn-to-Diarize` (`diarizers.scd_loss`, `diarizers.turn_to_diarize`)**: Reusable PyTorch `ScdLoss` (arXiv:2211.06482) with token-level FA/FR weighting and N-best MWER expected edit-distance risk for Hugging Face `transformers`/Whisper fine-tuning, `WhisperSCDASR` (`<st>` turn boundary emission), `TurnToDiarizeDiarizer` (ICASSP 2022 per-turn `FlaxSpeaker`/`ECAPA` embeddings + adjacent-turn cannot-link `SpectralClusterer`), and Hybrid Powerset + `<st>` SCD boundary fusion (`fuse_powerset_with_scd`).
 3. **Low-Latency Causal Streaming (`diarizers.streaming`)**: Chunk-by-chunk `StreamingDiarizer` combining strictly causal `fbank_conformer_causal` + incremental cosine speaker centroids with EMA updates and periodic Hungarian-stabilized global re-clustering (`profile="streaming"`).
 4. **Fast Multilingual ASR, Forced Alignment & `DiarizationLM` (`diarizers.asr`, `forced_alignment`, `llm`, `alignment`)**: `FasterWhisperWordASR` (`4–8×` faster) / `WhisperWordASR` / `AudioCppASR` + `Qwen3-ForcedAligner-0.6B` + `DiarizationLM-Gemma-4-12B-v1` / `E4B-v2` (CPU/CUDA GGUF, `bfloat16`, `4-bit`/`8-bit` `bitsandbytes`) + Myers bit-parallel `TPST` / `LG-TPST`.
@@ -176,7 +176,7 @@ Audio / Video (WAV / FLAC / MP3 / M4A / MP4 / OGG / OPUS / WEBM — decoded once
   │            └── Auto-propagated language + Pause-aware ~30s chunks + Levenshtein DP (EN/ZH/JA/code-switching)
   │
   └──> Stage 2: Powerset Acoustic Diarization (diarizers.diarization, flaxspeaker_encoder, spectral)
-         ├── PyanNetSegmentation (pyannote/segmentation-3.0, memory-bounded mini-batch windowing)
+         ├── FlaxSegment (Apache-2.0 zero-token 50 Hz Powerset+SCD: PyTorch / ONNX) or legacy PyanNetSegmentation
          ├── Speaker Encoder: FlaxSpeaker-XL-Diar-Adapt, ECAPA-TDNN, or Dual-Encoder Fusion
          └── powerset_ward: Ward Auto-K + Cannot-Link Cosine EM + Balanced Centering + Soft Stitching
                ──> Frame Posteriors P(t, k) (raw & smoothed) + Two-Threshold Overlap-Aware Turns
