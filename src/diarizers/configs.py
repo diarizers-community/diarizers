@@ -146,6 +146,7 @@ class PipelineProfile:
   use_locality_gate: bool = True
   word_aligner: Optional[str] = None
   description: str = ""
+  asr_backend: Optional[str] = None
 
 
 DEFAULT_ASR_CONFIG = ASRConfig()
@@ -446,6 +447,21 @@ ACOUSTIC_ONLY_PROFILE = PipelineProfile(
     ),
 )
 
+HYBRID_SCD_PROFILE = PipelineProfile(
+    name="hybrid-scd",
+    asr_model=DEFAULT_WHISPER_SCD_MODEL,
+    diarization=FLAXSPEAKER_XL_DIAR_PRESET,
+    llm_model_or_path=DEFAULT_LLM_MODEL_V2,
+    use_locality_gate=True,
+    word_aligner=None,
+    asr_backend="whisper-scd",
+    description=(
+        "Hybrid acoustic+lexical Apache-2.0 pipeline: FlaxSegment powerset "
+        "+ Whisper-SCD <st> boundary fusion + FlaxSpeaker-XL-Diar-Adapt + "
+        "DiarizationLM-Gemma-4-E4B-v2."
+    ),
+)
+
 TURN_TO_DIARIZE_PROFILE = PipelineProfile(
     name="turn-to-diarize",
     asr_model=DEFAULT_WHISPER_SCD_MODEL,
@@ -453,6 +469,7 @@ TURN_TO_DIARIZE_PROFILE = PipelineProfile(
     llm_model_or_path=None,
     use_locality_gate=True,
     word_aligner=None,
+    asr_backend="whisper-scd",
     description=(
         "Fast joint Whisper-SCD (<st> turn detection) + FlaxSpeaker per-turn "
         "embeddings + adjacent-turn cannot-link SpectralClusterer."
@@ -478,6 +495,7 @@ PIPELINE_PROFILES = {
     "balanced": BALANCED_PROFILE,
     "fast": FAST_PROFILE,
     "acoustic-only": ACOUSTIC_ONLY_PROFILE,
+    "hybrid-scd": HYBRID_SCD_PROFILE,
     "turn-to-diarize": TURN_TO_DIARIZE_PROFILE,
     "streaming": STREAMING_PROFILE,
 }
@@ -506,6 +524,10 @@ PIPELINE_PROFILE_ALIASES = {
     "no-llm": "acoustic-only",
     "realtime": "acoustic-only",
     "acoustic": "acoustic-only",
+    "hybrid-scd": "hybrid-scd",
+    "hybrid": "hybrid-scd",
+    "powerset-scd": "hybrid-scd",
+    "scd-fusion": "hybrid-scd",
     "turn-to-diarize": "turn-to-diarize",
     "t2d": "turn-to-diarize",
     "whisper-scd": "turn-to-diarize",

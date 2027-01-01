@@ -815,8 +815,8 @@ def main(argv: Optional[List[str]] = None) -> None:
         choices=sorted(configs.PIPELINE_PROFILE_ALIASES.keys()),
         help=(
             "High-level quality/speed profile: best-quality (default), "
-            "max, balanced, fast, acoustic-only, turn-to-diarize, or "
-            "streaming"
+            "max, balanced, fast, acoustic-only, hybrid-scd, "
+            "turn-to-diarize, or streaming"
         ),
     )
     p_inf.add_argument(

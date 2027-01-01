@@ -95,6 +95,9 @@ diarizers doctor
 # Default best-quality end-to-end inference (100% Apache-2.0 FlaxSegment, zero HF token):
 diarizers run --audio meeting.m4a --output-rttm out.rttm --output-srt out.srt
 
+# Hybrid FlaxSegment + Whisper-SCD <st> boundary fusion + DiarizationLM-E4B-v2:
+diarizers run --audio meeting.wav --profile hybrid-scd --output-rttm hybrid.rttm
+
 # Fast joint Whisper-SCD + Turn-to-Diarize constrained spectral clustering:
 diarizers run --audio meeting.wav --profile turn-to-diarize --output-rttm t2d.rttm
 
@@ -150,6 +153,7 @@ Use `profile=...` (Python) or `--profile ...` (CLI) to trade off accuracy, speed
 | **`"balanced"`** | `ecapa-12b`, `cpu-12b` | **`Qwen3-ForcedAligner-0.6B`** *(ON)* | **`FlaxSegment` (`whisper_tiny_enc`) + `ECAPA-TDNN`** | **`Gemma-4-12B-v1`** | **19.07% / 6.22%** AMI IHM | **CPU servers (`>= 24 GiB` RAM)** |
 | **`"fast"`** | `lite`, `cpu`, `e4b` | `None` *(opt-in `--word-aligner qwen3`)* | **`FlaxSegment` + `ECAPA-TDNN`** (`20.8M`) | **`Gemma-4-E4B-v2`** | **6.86% WDER** MLS-8 (GGUF) | **16 GiB laptops & Spaces (`~7.6 GiB` RAM)** |
 | **`"acoustic-only"`** | `no-llm`, `realtime` | `None` *(opt-in)* | **`FlaxSegment` + `ECAPA-TDNN`** (`0.657× RT`) | `None` | **12.66% / 8.38%** MLS-8 | **Ultra-low-resource CPU (`< 2 GiB` RAM)** |
+| **`"hybrid-scd"`** | `hybrid`, `powerset-scd`, `scd-fusion` | `None` | **`FlaxSegment` + `Whisper-SCD` `<st>` Fusion + `FlaxSpeaker-XL`** | **`Gemma-4-E4B-v2`** | **6.86% WDER / 40.98% cpWER** | **Acoustic+lexical `<st>` fusion + LLM** |
 | **`"turn-to-diarize"`** | `t2d`, `whisper-scd`, `scd` | `None` | **`Whisper-SCD` (`small`) `<st>` + `FlaxSpeaker` + CL-Spectral** | `None` *(opt-in)* | **98.19%** MLS-8 ±500ms SCD | **Fast turn-level ASR+diarization** |
 | **`"streaming"`** | `online`, `live`, `causal` | `None` | **Causal `FlaxSegment` (0-LA ONNX) + Online Centroids** | `None` | **0.345× RT** (2.9× RT CPU) | **Real-time low-latency audio streams** |
 

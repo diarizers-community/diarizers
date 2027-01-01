@@ -164,7 +164,10 @@ class DiarizersPipeline:
     if asr_b in ("whisper-scd", "scd"):
       use_whisper_scd = True
     elif asr_b == "auto":
-      if diar_mode == "turn_to_diarize":
+      if (
+          diar_mode == "turn_to_diarize"
+          or getattr(prof, "asr_backend", None) == "whisper-scd"
+      ):
         use_whisper_scd = True
       else:
         use_fast_asr = importlib.util.find_spec("faster_whisper") is not None

@@ -673,6 +673,16 @@ class TestTurnToDiarizeAndHybridSCD(unittest.TestCase):
         pipe_t2d.diarizer_backend, turn_to_diarize.TurnToDiarizeDiarizer
     )
 
+    # Verify DiarizersPipeline wires hybrid-scd profile (FlaxSegment +
+    # WhisperSCDASR + powerset_ward + use_scd_fusion + DiarizationLM-E4B-v2)
+    pipe_hyb = pipeline.DiarizersPipeline.from_profile("hybrid-scd")
+    self.assertIsInstance(pipe_hyb.asr_backend, turn_to_diarize.WhisperSCDASR)
+    self.assertIsInstance(
+        pipe_hyb.diarizer_backend, diarization.ECAPASpectralDiarizer
+    )
+    self.assertTrue(pipe_hyb.use_scd_fusion)
+    self.assertIsNotNone(pipe_hyb.llm_refiner)
+
 
 class TestStreamingDiarizer(unittest.TestCase):
   """Tests causal online StreamingDiarizer chunking, centroids, & recluster."""
@@ -743,6 +753,14 @@ class TestV2ProfilesAndDoctorCLI(unittest.TestCase):
     )
 
     # New v2 profiles & aliases
+    p_hyb = configs.resolve_pipeline_profile("hybrid-scd")
+    self.assertEqual(configs.resolve_pipeline_profile("hybrid"), p_hyb)
+    self.assertEqual(configs.resolve_pipeline_profile("powerset-scd"), p_hyb)
+    self.assertEqual(configs.resolve_pipeline_profile("scd-fusion"), p_hyb)
+    self.assertEqual(p_hyb.diarization.diarization_mode, "powerset_ward")
+    self.assertEqual(p_hyb.asr_backend, "whisper-scd")
+    self.assertEqual(p_hyb.asr_model, configs.DEFAULT_WHISPER_SCD_MODEL)
+
     p_t2d = configs.resolve_pipeline_profile("turn-to-diarize")
     self.assertEqual(configs.resolve_pipeline_profile("t2d"), p_t2d)
     self.assertEqual(configs.resolve_pipeline_profile("whisper-scd"), p_t2d)
