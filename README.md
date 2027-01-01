@@ -363,7 +363,12 @@ diarizers export --model-dir ./lora_ckpt --output-dir ./merged --base-model goog
   - [`wq2012/univ_full_eres2conformer_xl_diar_adapt`](https://huggingface.co/wq2012/univ_full_eres2conformer_xl_diar_adapt) (`64.4M`, default in `best-quality` & `max`)
   - [`wq2012/univ_full_eres2conformer_v2_diar`](https://huggingface.co/wq2012/univ_full_eres2conformer_v2_diar) (`36.3M`, compact `1.57×` faster CPU alternative)
   - [`speechbrain/spkrec-ecapa-voxceleb`](https://huggingface.co/speechbrain/spkrec-ecapa-voxceleb) (`20.8M`, `balanced`, `fast`, `acoustic-only` & `max` fusion)
-- **Segmentation (MIT)**:
+- **Segmentation & Speaker Change Detection (Apache-2.0, Zero-Token)**:
+  - `diarizers-community/flaxsegment-whisper-tiny-enc-powerset` *(default flagship, 10.03M, sweeps gated `pyannote/segmentation-3.0` 3-for-3 on MLS-8, AMI IHM & AMI SDM)*
+  - `diarizers-community/flaxsegment-eres2-conformer` *(edge INT8 ONNX flagship, 8.08 MB, 20.8× RT)*
+  - `diarizers-community/flaxsegment-conformer-causal` *(0-lookahead streaming ONNX, 0.345× RT)*
+  - `diarizers-community/whisper-small-scd` *(default `Whisper-SCD` full-FT `ScdLoss`, 98.19% 8-lang ±500ms SCD F1)*
+- **Legacy Segmentation (MIT, Gated HF Token, 100% Backward-Compatible)**:
   - [`pyannote/segmentation-3.0`](https://huggingface.co/pyannote/segmentation-3.0) (plus CALLHOME language-specific fine-tunes under [`diarizers-community`](https://huggingface.co/diarizers-community))
 
 ---
@@ -372,7 +377,7 @@ diarizers export --model-dir ./lora_ckpt --output-dir ./merged --base-model goog
 
 | Version | Core Technical Additions | Verified Impact & Highlights |
 | :--- | :--- | :--- |
-| **`v2.0.0`** | **100% Apache-2.0 zero-token `FlaxSegment` backend** (`flaxsegment_backend.py`: 50 Hz / 500-frame PyTorch + ONNX support for `sincnet_bilstm`, `fbank_conformer_small/base/causal`, `eres2_conformer_seg`) as new default; reusable PyTorch **`ScdLoss`** (`arXiv:2211.06482`, token FA/FR + N-best MWER); **`WhisperSCDASR`**, **`TurnToDiarizeDiarizer`** (adjacent-turn cannot-link `SpectralClusterer`), and **`fuse_powerset_with_scd`** (`turn_to_diarize.py`); low-latency causal **`StreamingDiarizer`** (`streaming.py`); **`turn-to-diarize`** & **`streaming`** profiles; **`diarizers doctor`** CLI & `CITATION.cff`. | Zero gated HF token required out of the box; full backward compatibility with `pyannote/segmentation-3.0`; end-to-end `v2.0.0` checkpoint benchmarks `PENDING_EVALUATION`. |
+| **`v2.0.0`** | **100% Apache-2.0 zero-token `FlaxSegment` backend** (`flaxsegment_backend.py`: 50 Hz / 500-frame PyTorch + ONNX support for all 6 architectures: `whisper_enc_powerset`, `eres2_conformer_seg`, `fbank_conformer_small/base/causal`, `sincnet_bilstm`) as new default; reusable PyTorch **`ScdLoss`** (`arXiv:2211.06482`, token FA/FR + N-best MWER); **`WhisperSCDASR`** (`<|startoflm|>`→`<st>`), **`TurnToDiarizeDiarizer`** (adjacent-turn cannot-link `SpectralClusterer`), and **`fuse_powerset_with_scd`** (`turn_to_diarize.py`); low-latency causal **`StreamingDiarizer`** (`streaming.py`); **`turn-to-diarize`** & **`streaming`** profiles; **`diarizers doctor`** CLI & `CITATION.cff`. | **Zero HF token required out of the box**; default `flaxsegment-whisper-tiny-enc-powerset` beats gated `pyannote/segmentation-3.0` 3-for-3 on Strict DER (**12.66% vs 18.50%** MLS-8, **19.07% vs 19.26%** AMI IHM, **22.31% vs 22.53%** AMI SDM); 8.08 MB INT8 `eres2` hits **13.83%** MLS-8; `Hybrid-SCD` + `DiarizationLM-E4B-v2` reaches **6.86% WDER / 40.98% cpWER**; `StreamingDiarizer` runs at **0.345× RT** (2.9× real time CPU). |
 | **`v1.4.0`** | **Dual-track cased/punctuated `display_word`** (`preserve_punctuation=True`); universal zero-temp-file **`ffmpeg`/`av`/`torchaudio` media decoding** (`.mp3`/`.m4a`/`.mp4`/`.ogg`/`.opus`/`.webm`) + single-decode waveform reuse; **end-to-end multilingual auto-detection** & CJK/Japanese forced-alignment reconciliation (`100%` token match on EN, ZH, ZH+EN, JA); **`FasterWhisperWordASR`** (`faster-whisper`); drop-in **`refine_whisperx` / `refine_pyannote` / `refine_rttm`** adapters & `diarizers refine` CLI; **CUDA `n_gpu_layers=-1` GGUF offload & `4-bit`/`8-bit` `bitsandbytes`**; word-level **acoustic confidence & Top-2 candidates**; **memory-bounded long-audio windowing** & Colab T4 notebook. | **100% bit-for-bit regression parity** vs `v1.3.0` on WDER, speaker labels, and Hybrid/Non-Overlap RTTM; **`1.000` forced-align match** across EN/ZH/ZH+EN/JA (Japanese improved `0.391 → 1.000`); **`11×` lower peak segmentation memory** on 30-min audio (`41.8 MB` extra alloc). |
 | **`v1.3.0`** | Offline **`Qwen3-ForcedAligner-0.6B`** (`audio.cpp` GGUF + `qwen-asr`, default ON in `best-quality`/`max`/`balanced`) with Levenshtein DP reconciliation & raw-posterior Stage 3 alignment; pure-NumPy/SciPy exact continuous-time **DER / JER** (`< 1e-7` vs `pyannote.metrics`); two-threshold overlap-aware Stage 2 decoding + **acoustic-margin-gated Hybrid RTTM** (`to_rttm`). | **Micro WDER `3.79% → 3.47%`**, **Macro WDER `5.14% → 4.69%`**, **AMI `7.92% → 7.01%`**, **ICSI `6.53% → 5.80%`**; **Strict DER `30.35% → 22.85%` (`-7.52 pp`)**, **Strict JER `33.18% → 26.84%`**, **NIST DER `11.57% → 7.79%`** (`7.27%` non-overlap). |
 | **`v1.2.0`** | Diarization-trained [`FlaxSpeaker`](https://huggingface.co/collections/wq2012/flaxspeaker) `SimAM-ERes2Conformer` models (`xl_diar_adapt`, `v2_diar`, `xl_diar_pfas`) with automatic **per-segment CMVN**, **dual-encoder `XL-Diar-Adapt + ECAPA` fusion**, automatic encoder calibration (`adapt_preset_for_encoder`), and 5-tier profiles. | **Micro WDER `3.88% → 3.79%`**, **Macro WDER `5.25% → 5.14%`**, **AMI `8.11% → 7.92%`**, **`SpkCntMAE` `0.239 → 0.174` (`-27%`)**. |
@@ -455,6 +460,29 @@ bash run_tests.sh
   booktitle = {Proc. ICASSP 2022},
   pages     = {8077--8081},
   year      = {2022},
+}
+
+@inproceedings{zhao2023augmenting,
+  title     = {Augmenting Transformer-Transducer Based Speaker Change Detection with Token-Level Training Loss},
+  author    = {Guanlong Zhao and Quan Wang and Han Lu and Yiling Huang and Ignacio Lopez Moreno},
+  booktitle = {Proc. ICASSP 2023},
+  pages     = {1--5},
+  year      = {2023},
+}
+
+@inproceedings{zhao2024usm,
+  title     = {{USM-SCD}: Multilingual Speaker Change Detection Based on Large Pretrained Foundation Models},
+  author    = {Guanlong Zhao and Yongqiang Wang and Jason Pelecanos and Yu Zhang and Hank Liao and Yiling Huang and Han Lu and Quan Wang},
+  booktitle = {Proc. ICASSP 2024},
+  pages     = {11146--11150},
+  year      = {2024},
+}
+
+@article{wang2026flaxspeaker,
+  title     = {{FlaxSpeaker}: An Open-Source Speaker Verification Framework in {JAX} and {Flax}},
+  author    = {Quan Wang},
+  journal   = {arXiv preprint arXiv:2612.45261},
+  year      = {2026},
 }
 
 @inproceedings{wang2018speaker,
