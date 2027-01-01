@@ -15,7 +15,7 @@ authors:
   - family-names: Wang
     given-names: Quan
     email: quanw@google.com
-    orcid: "https://orcid.org/0000-0001-5483-0243"
+    orcid: "https://orcid.org/0000-0003-1314-0902"
   - family-names: Gandhi
     given-names: Sanchit
 keywords:
@@ -37,7 +37,7 @@ preferred-citation:
     - family-names: Wang
       given-names: Quan
       email: quanw@google.com
-      orcid: "https://orcid.org/0000-0001-5483-0243"
+      orcid: "https://orcid.org/0000-0003-1314-0902"
     - family-names: Huang
       given-names: Yiling
     - family-names: Zhao
@@ -61,7 +61,7 @@ references:
     authors:
       - family-names: Wang
         given-names: Quan
-        orcid: "https://orcid.org/0000-0001-5483-0243"
+        orcid: "https://orcid.org/0000-0003-1314-0902"
     journal: "arXiv preprint arXiv:2612.45261"
     year: 2026
     identifiers:
