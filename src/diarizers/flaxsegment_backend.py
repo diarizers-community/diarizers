@@ -53,16 +53,16 @@ FLAXSEGMENT_ARCHITECTURES = (
 )
 
 DEFAULT_FLAXSEGMENT_MODEL = (
-    "diarizers-community/flaxsegment-whisper-tiny-enc-powerset"
+    "wq2012/flaxsegment-whisper-tiny-enc-powerset"
 )
 DEFAULT_FLAXSEGMENT_EDGE_MODEL = (
-    "diarizers-community/flaxsegment-eres2-conformer"
+    "wq2012/flaxsegment-eres2-conformer"
 )
 DEFAULT_FLAXSEGMENT_SMALL_MODEL = (
-    "diarizers-community/flaxsegment-fbank-conformer-small"
+    "wq2012/flaxsegment-fbank-conformer-small"
 )
 DEFAULT_FLAXSEGMENT_CAUSAL_MODEL = (
-    "diarizers-community/flaxsegment-fbank-conformer-causal"
+    "wq2012/flaxsegment-fbank-conformer-causal"
 )
 
 _ONNX_FILENAMES = ("model_fp32.onnx", "model.onnx", "model_int8.onnx")

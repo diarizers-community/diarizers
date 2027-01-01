@@ -364,9 +364,9 @@ diarizers export --model-dir ./lora_ckpt --output-dir ./merged --base-model goog
   - [`wq2012/univ_full_eres2conformer_v2_diar`](https://huggingface.co/wq2012/univ_full_eres2conformer_v2_diar) (`36.3M`, compact `1.57×` faster CPU alternative)
   - [`speechbrain/spkrec-ecapa-voxceleb`](https://huggingface.co/speechbrain/spkrec-ecapa-voxceleb) (`20.8M`, `balanced`, `fast`, `acoustic-only` & `max` fusion)
 - **Segmentation & Speaker Change Detection (Apache-2.0, Zero-Token)**:
-  - `diarizers-community/flaxsegment-whisper-tiny-enc-powerset` *(default flagship, 10.03M, sweeps gated `pyannote/segmentation-3.0` 3-for-3 on MLS-8, AMI IHM & AMI SDM)*
-  - `diarizers-community/flaxsegment-eres2-conformer` *(edge INT8 ONNX flagship, 8.08 MB, 20.8× RT)*
-  - `diarizers-community/flaxsegment-conformer-causal` *(0-lookahead streaming ONNX, 0.345× RT)*
+  - `wq2012/flaxsegment-whisper-tiny-enc-powerset` *(default flagship, 10.03M, sweeps gated `pyannote/segmentation-3.0` 3-for-3 on MLS-8, AMI IHM & AMI SDM)*
+  - `wq2012/flaxsegment-eres2-conformer` *(edge INT8 ONNX flagship, 8.08 MB, 20.8× RT)*
+  - `wq2012/flaxsegment-fbank-conformer-causal` *(0-lookahead streaming ONNX, 0.345× RT)*
   - `diarizers-community/whisper-small-scd` *(default `Whisper-SCD` full-FT `ScdLoss`, 98.19% 8-lang ±500ms SCD F1)*
 - **Legacy Segmentation (MIT, Gated HF Token, 100% Backward-Compatible)**:
   - [`pyannote/segmentation-3.0`](https://huggingface.co/pyannote/segmentation-3.0) (plus CALLHOME language-specific fine-tunes under [`diarizers-community`](https://huggingface.co/diarizers-community))
