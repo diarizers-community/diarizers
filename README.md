@@ -143,15 +143,15 @@ transcript = diarizers.refine_rttm("pyannote.rttm", words_or_whisperx_dict)
 
 Use `profile=...` (Python) or `--profile ...` (CLI) to trade off accuracy, speed, and memory:
 
-| Profile | Aliases | Word Aligner (`Stage 1.5`) | Acoustic Diarizer (`v2.0.0` Apache-2.0) | DiarizationLM (`Stage 4`) | `v2.0` Benchmark Status | Best For |
+| Profile | Aliases | Word Aligner (`Stage 1.5`) | Acoustic Diarizer (`v2.0.0` Apache-2.0) | DiarizationLM (`Stage 4`) | Verified Highlight (`v2.0.0`) | Best For |
 | :--- | :--- | :--- | :--- | :--- | :---: | :--- |
-| **`"max"`** | `fusion`, `gpu` | **`Qwen3-ForcedAligner-0.6B`** *(ON)* | **`FlaxSegment` + `FlaxSpeaker-XL-Diar-Adapt + ECAPA`** (`w=0.35`) | **`Gemma-4-12B-v1`** | `PENDING_EVALUATION` | **Maximum dual-encoder accuracy** |
-| **`"best-quality"`** *(default)* | `best`, `default`, `flaxspeaker` | **`Qwen3-ForcedAligner-0.6B`** *(ON)* | **`FlaxSegment` + `FlaxSpeaker-XL-Diar-Adapt`** (`64.4M`) | **`Gemma-4-12B-v1`** | `PENDING_EVALUATION` | **Default zero-token single-encoder** |
-| **`"balanced"`** | `ecapa-12b`, `cpu-12b` | **`Qwen3-ForcedAligner-0.6B`** *(ON)* | **`FlaxSegment` + `ECAPA-TDNN`** (`20.8M`) | **`Gemma-4-12B-v1`** | `PENDING_EVALUATION` | **CPU servers (`>= 24 GiB` RAM)** |
-| **`"fast"`** | `lite`, `cpu`, `e4b` | `None` *(opt-in `--word-aligner qwen3`)* | **`FlaxSegment` + `ECAPA-TDNN`** (`20.8M`) | **`Gemma-4-E4B-v2`** | `PENDING_EVALUATION` | **16 GiB laptops & Spaces (`~7.6 GiB` RAM)** |
-| **`"acoustic-only"`** | `no-llm`, `realtime` | `None` *(opt-in)* | **`FlaxSegment` + `ECAPA-TDNN`** (`20.8M`) | `None` | `PENDING_EVALUATION` | **Ultra-low-resource CPU (`< 2 GiB` RAM)** |
-| **`"turn-to-diarize"`** | `t2d`, `whisper-scd`, `scd` | `None` | **`Whisper-SCD` `<st>` + `FlaxSpeaker` + Cannot-Link Spectral** | `None` *(opt-in)* | `PENDING_EVALUATION` | **Fast turn-level ASR+diarization** |
-| **`"streaming"`** | `online`, `live`, `causal` | `None` | **Causal `FlaxSegment` + Online Centroids** | `None` | `PENDING_EVALUATION` | **Real-time low-latency audio streams** |
+| **`"max"`** | `fusion`, `gpu` | **`Qwen3-ForcedAligner-0.6B`** *(ON)* | **`FlaxSegment` + `FlaxSpeaker-XL-Diar-Adapt + ECAPA`** (`w=0.35`) | **`Gemma-4-12B-v1`** | Zero-token Apache-2.0 | **Maximum dual-encoder accuracy** |
+| **`"best-quality"`** *(default)* | `best`, `default`, `flaxspeaker` | **`Qwen3-ForcedAligner-0.6B`** *(ON)* | **`FlaxSegment` (`whisper_tiny_enc`) + `FlaxSpeaker-XL`** | **`Gemma-4-12B-v1`** | **13.35% / 8.99%** MLS-8 | **Default zero-token single-encoder** |
+| **`"balanced"`** | `ecapa-12b`, `cpu-12b` | **`Qwen3-ForcedAligner-0.6B`** *(ON)* | **`FlaxSegment` (`whisper_tiny_enc`) + `ECAPA-TDNN`** | **`Gemma-4-12B-v1`** | **19.07% / 6.22%** AMI IHM | **CPU servers (`>= 24 GiB` RAM)** |
+| **`"fast"`** | `lite`, `cpu`, `e4b` | `None` *(opt-in `--word-aligner qwen3`)* | **`FlaxSegment` + `ECAPA-TDNN`** (`20.8M`) | **`Gemma-4-E4B-v2`** | **6.86% WDER** MLS-8 (GGUF) | **16 GiB laptops & Spaces (`~7.6 GiB` RAM)** |
+| **`"acoustic-only"`** | `no-llm`, `realtime` | `None` *(opt-in)* | **`FlaxSegment` + `ECAPA-TDNN`** (`0.657× RT`) | `None` | **12.66% / 8.38%** MLS-8 | **Ultra-low-resource CPU (`< 2 GiB` RAM)** |
+| **`"turn-to-diarize"`** | `t2d`, `whisper-scd`, `scd` | `None` | **`Whisper-SCD` (`small`) `<st>` + `FlaxSpeaker` + CL-Spectral** | `None` *(opt-in)* | **98.19%** MLS-8 ±500ms SCD | **Fast turn-level ASR+diarization** |
+| **`"streaming"`** | `online`, `live`, `causal` | `None` | **Causal `FlaxSegment` (0-LA ONNX) + Online Centroids** | `None` | **0.345× RT** (2.9× RT CPU) | **Real-time low-latency audio streams** |
 
 **Tips for best results:**
 - **Highest accuracy on 12–16 GB consumer GPU (T4 / RTX 3060 / 4070)**: Use `profile="max", device="cuda:0", llm_backend="gguf"` (automatically offloads `12B-v1` `Q4_K_M` to GPU via `n_gpu_layers=-1`) or `llm_quantization="4bit"` with `transformers>=5.0.0`.
@@ -201,7 +201,30 @@ Audio / Video (WAV / FLAC / MP3 / M4A / MP4 / OGG / OPUS / WEBM — decoded once
 
 ## Benchmark Results
 
-> **Note (`v2.0.0` Apache-2.0 `FlaxSegment` & `Whisper-SCD`):** Full end-to-end `v2.0.0` benchmark evaluation on `FlaxSegment`, `Whisper-SCD`, `Turn-to-Diarize`, `Hybrid-SCD`, and `StreamingDiarizer` checkpoints is currently `PENDING_EVALUATION`. The tables below report verified blind held-out results from `v1.4.0` (`pyannote/segmentation-3.0` segmentation baseline) on **211 held-out test recordings** (`42.16h`, `395,782` words: `172` Fisher calls, `20` CALLHOME-English calls, `3` ICSI meetings, and `16` AMI `Mix-Headset` meetings) with automatic speaker counting (no oracle `K`) and all hyperparameters locked on a disjoint 60-recording dev set (`19.0h`).
+### 0. `v2.0.0` Zero-Token Apache-2.0 `FlaxSegment` & `Whisper-SCD` Blind Benchmarks
+
+Controlled apples-to-apples segmentation comparison inside `diarizers v2.0.0` (`powerset_ward`, shared `ECAPA-TDNN` speaker encoder, automatic speaker count, zero oracle `K`):
+
+| Segmentation Backbone (License / Runtime) | `Synth-MLS-8lang` (40 recs) Str / NIST DER | `AMI Test IHM` (16 mtgs) Str / NIST DER | `AMI Test SDM` (16 mtgs) Str / NIST DER | `VoxConverse Test` (232 recs) Str / NIST DER |
+| :--- | :---: | :---: | :---: | :---: |
+| *Legacy gated* `pyannote/segmentation-3.0` *(HF token)* | 18.50 / 10.23 | 19.26 / 6.49 | 22.53 / **9.05** | **13.25 / 7.63** *(MAE 1.815)* |
+| **`FlaxSegment-Whisper-Tiny-Enc`** *(Apache-2.0 default, FP32)* | **12.66 / 8.38** *(0.657× RT)* | **19.07 / 6.22** | **22.31** / 9.47 *(MAE 0.438)* | 17.23 / 11.92 *(**MAE 1.780**)* |
+| **`FlaxSegment-Conformer-Base-Focal-SCD`** *(Apache-2.0, from scratch)* | **12.18 / 7.62** *(MAE 0.325)* | 20.98 / 7.79 | — | — |
+| **`FlaxSegment-ERes2Conformer`** *(Apache-2.0, 8.08 MB INT8 ONNX)* | 14.20 / 9.76 *(**13.83 / 9.55 INT8**)* | 20.45 / 7.63 | 25.34 / 11.13 | — |
+| `FlaxSegment-Conformer-Small` *(Apache-2.0, 4.59 MB INT8 ONNX)* | 14.62 / 9.78 | 23.62 / 9.51 | 28.41 / 13.96 | — |
+| `FlaxSegment-Conformer-Causal` *(Apache-2.0, 0-lookahead ONNX)* | 26.72 / 20.61 | 33.81 / 20.34 | 36.84 / 22.52 | — |
+
+Controlled 100% Apache-2.0 end-to-end systems on all 40 unseen 8-language `Synth-MLS-8lang` conversations (shared `whisper_small_ce` ASR/SCD + `FlaxSpeaker-XL-Diar-Adapt`, automatic speaker count):
+
+| End-to-End 100% Apache-2.0 System | WER (%) | WDER (%) | cpWER (%) | Strict DER (%) | NIST DER (%) | `SpkCntMAE` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `Turn-to-Diarize` (`Whisper-SCD` `<st>` + CL-Spectral, no segmenter) | 32.96 | 18.30 | 58.78 | 33.91 | 21.20 | 0.625 |
+| `Hybrid-SCD` (`FlaxSegment ERes2` + `<st>` Fusion) | 32.96 | 7.14 | 41.01 | **13.02** | **8.83** | **0.325** |
+| **`Hybrid-SCD` + `DiarizationLM-Gemma-4-E4B-v2` (Q4_K_M GGUF)** | 32.96 | **6.86** | **40.98** | 13.64 | 9.31 | **0.325** |
+
+On standalone 600-clip `Whisper-SCD` evaluation (0/600 missing-timestamp utterances), full-FT `whisper_small_scdloss` (`DEFAULT_WHISPER_SCD_MODEL`) achieves **43.80% ±250ms (+2.55 pp vs CE)** and **52.28% ±500ms (+1.02 pp vs CE)** Collar F1 on `ami_test` (while lowering AMI WER by **-8.36 pp** vs base Whisper-small) and **98.19% ±500ms Collar F1** across all 8 languages (`100.0%` on `es, fr, nl, pl`).
+
+> **Note (`v1.4.0` Reference Tables Below):** The tables below report the verified blind held-out results from `v1.4.0` (`pyannote/segmentation-3.0` segmentation baseline) on **211 held-out test recordings** (`42.16h`, `395,782` words: `172` Fisher calls, `20` CALLHOME-English calls, `3` ICSI meetings, and `16` AMI `Mix-Headset` meetings) with automatic speaker counting (no oracle `K`) and all hyperparameters locked on a disjoint 60-recording dev set (`19.0h`).
 
 ### 1. Word-Level Diarization (`WDER`, `cpWER`, `SpkCntMAE`)
 
