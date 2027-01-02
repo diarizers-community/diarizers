@@ -205,6 +205,17 @@ Audio / Video (WAV / FLAC / MP3 / M4A / MP4 / OGG / OPUS / WEBM — decoded once
 
 ## Benchmark Results
 
+**Metrics Guide** (`⬆️` higher is better, `⬇️` lower is better):
+- **`Str / NIST DER (%) ⬇️`**: Continuous-time **Diarization Error Rate** (Missed Speech + False Alarm + Speaker Confusion, divided by total reference speech). **Str** (*Strict*) uses a `0.0 s` collar and scores overlapped speech; **NIST** uses a `±0.25 s` forgiveness collar around reference boundaries and excludes overlapped speech.
+- **`JER (%) ⬇️`**: **Jaccard Error Rate**, average per-speaker Jaccard error (weights quiet/short speakers equally alongside dominant speakers).
+- **`WER (%) ⬇️`**: Standard ASR **Word Error Rate** (ignoring speaker labels).
+- **`WDER (%) ⬇️`**: **Word Diarization Error Rate** — fraction of ASR words assigned to the wrong speaker after optimal speaker mapping.
+- **`cpWER (%) ⬇️`**: **Concatenated minimum-Permutation WER** — concatenates all words per speaker, computes WER per speaker, and takes the minimum over all speaker permutations (captures both ASR and speaker attribution errors jointly).
+- **`SpkCntMAE` (`MAE`) ⬇️**: **Speaker Count Mean Absolute Error** — `mean(|predicted_K - reference_K|)` across recordings under automatic speaker counting (no oracle `K`).
+- **`±250 ms / ±500 ms Collar F1 ⬆️`**: Event-level Speaker Change Detection (**SCD**) F1 where a predicted `<st>` boundary counts as a true positive if matched one-to-one within `±250 ms` or `±500 ms` of a reference speaker turn.
+- **`Micro / Macro` Averages**: **Micro** pools all words/frames across every recording (weighted by corpus size); **Macro** averages per-corpus scores equally across corpora.
+- **Runtime Metrics (`× RT`, `Peak CPU RSS`, `tok/s`)**: `× RT` = audio duration ÷ wall-clock time (higher is faster; `0.657× RT` on CPU = 1.5× real-time duration); `Peak CPU RSS ⬇️` = peak resident RAM; `tok/s ⬆️` = LLM decode throughput.
+
 ### 0. `v2.0.0` Zero-Token Apache-2.0 `FlaxSegment` & `Whisper-SCD` Blind Benchmarks
 
 Controlled apples-to-apples segmentation comparison inside `diarizers v2.0.0` (`powerset_ward`, shared `ECAPA-TDNN` speaker encoder, automatic speaker count, zero oracle `K`):
