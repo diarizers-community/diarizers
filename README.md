@@ -209,7 +209,7 @@ Audio / Video (WAV / FLAC / MP3 / M4A / MP4 / OGG / OPUS / WEBM — decoded once
 
 Controlled apples-to-apples segmentation comparison inside `diarizers v2.0.0` (`powerset_ward`, shared `ECAPA-TDNN` speaker encoder, automatic speaker count, zero oracle `K`):
 
-| Segmentation Backbone (License / Runtime) | `Synth-MLS-8lang` (40 recs) Str / NIST DER | `AMI Test IHM` (16 mtgs) Str / NIST DER | `AMI Test SDM` (16 mtgs) Str / NIST DER | `VoxConverse Test` (232 recs) Str / NIST DER |
+| Segmentation Backbone (License / Runtime) | `Synth-MLS-8lang` (40 recs) Str / NIST DER ⬇️ | `AMI Test IHM` (16 mtgs) Str / NIST DER ⬇️ | `AMI Test SDM` (16 mtgs) Str / NIST DER ⬇️ | `VoxConverse Test` (232 recs) Str / NIST DER ⬇️ |
 | :--- | :---: | :---: | :---: | :---: |
 | *Legacy gated* `pyannote/segmentation-3.0` *(HF token)* | 18.50 / 10.23 | 19.26 / 6.49 | 22.53 / **9.05** | **13.25 / 7.63** *(MAE 1.815)* |
 | **`FlaxSegment-Whisper-Tiny-Enc`** *(Apache-2.0 default, FP32)* | **12.66 / 8.38** *(0.657× RT)* | **19.07 / 6.22** | **22.31** / 9.47 *(MAE 0.438)* | 17.23 / 11.92 *(**MAE 1.780**)* |
@@ -220,7 +220,7 @@ Controlled apples-to-apples segmentation comparison inside `diarizers v2.0.0` (`
 
 Controlled 100% Apache-2.0 end-to-end systems on all 40 unseen 8-language `Synth-MLS-8lang` conversations (shared `whisper_small_ce` ASR/SCD + `FlaxSpeaker-XL-Diar-Adapt`, automatic speaker count):
 
-| End-to-End 100% Apache-2.0 System | WER (%) | WDER (%) | cpWER (%) | Strict DER (%) | NIST DER (%) | `SpkCntMAE` |
+| End-to-End 100% Apache-2.0 System | WER (%) ⬇️ | WDER (%) ⬇️ | cpWER (%) ⬇️ | Strict DER (%) ⬇️ | NIST DER (%) ⬇️ | `SpkCntMAE` ⬇️ |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
 | `Turn-to-Diarize` (`Whisper-SCD` `<st>` + CL-Spectral, no segmenter) | 32.96 | 18.30 | 58.78 | 33.91 | 21.20 | 0.625 |
 | `Hybrid-SCD` (`FlaxSegment ERes2` + `<st>` Fusion) | 32.96 | 7.14 | 41.01 | **13.02** | **8.83** | **0.325** |
@@ -232,7 +232,7 @@ On standalone 600-clip `Whisper-SCD` evaluation (0/600 missing-timestamp utteran
 
 ### 1. Word-Level Diarization (`WDER`, `cpWER`, `SpkCntMAE`)
 
-| Profile / Configuration (`bfloat16`, `LG-TPST`) | Fisher (172) WDER / cpWER (%) | CALLHOME (20) WDER / cpWER (%) | ICSI (3) WDER / cpWER (%) | AMI (16) WDER / cpWER (%) | Micro / Macro WDER (%) | `SpkCntMAE` |
+| Profile / Configuration (`bfloat16`, `LG-TPST`) | Fisher (172) WDER / cpWER (%) ⬇️ | CALLHOME (20) WDER / cpWER (%) ⬇️ | ICSI (3) WDER / cpWER (%) ⬇️ | AMI (16) WDER / cpWER (%) ⬇️ | Micro / Macro WDER (%) ⬇️ | `SpkCntMAE` ⬇️ |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
 | **`acoustic-only`** (`ECAPA`, no LLM) | 4.49 / 24.58 | 6.07 / 26.81 | 7.82 / 40.14 | 9.48 / 35.68 | 5.65 / 6.96 | 0.239 |
 | **`fast`** (`ECAPA` + `E4B-v2`) | 2.86 / 22.16 | 4.05 / 24.85 | 6.59 / 39.25 | 8.45 / 34.84 | 4.13 / 5.49 | 0.239 |
@@ -247,7 +247,7 @@ On standalone 600-clip `Whisper-SCD` evaluation (0/600 missing-timestamp utteran
 
 Evaluated with `diarizers.evaluation.evaluate_der_jer` over full-recording `[0, duration]` UEMs (Macro-averaged across all 4 corpora). **Strict**: `collar=0.0, skip_overlap=False`; **NIST**: `collar=0.25s` per side (`±0.25s`), `skip_overlap=True`:
 
-| Profile & RTTM Export Mode | Strict Macro DER (%) | Strict Macro JER (%) | NIST Macro DER (%) | NIST Macro JER (%) | Fisher (Str / NIST) | CALLHOME (Str / NIST) | ICSI (Str / NIST) | AMI (Str / NIST) |
+| Profile & RTTM Export Mode | Strict Macro DER (%) ⬇️ | Strict Macro JER (%) ⬇️ | NIST Macro DER (%) ⬇️ | NIST Macro JER (%) ⬇️ | Fisher (Str / NIST) ⬇️ | CALLHOME (Str / NIST) ⬇️ | ICSI (Str / NIST) ⬇️ | AMI (Str / NIST) ⬇️ |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | `max` — `to_rttm(mode="words", max_gap_sec=2.0, pad_sec=0.1)` | 28.89 | 32.70 | 9.88 | 14.46 | **22.3 / 4.8** | 27.2 / 9.4 | 36.2 / 12.7 | 29.9 / 12.6 |
 | `acoustic-only` — `to_rttm(mode="acoustic", allow_overlap=True)` | 23.19 | 27.48 | 8.03 | 11.80 | 24.3 / 9.4 | 19.5 / 8.1 | **29.5** / 8.1 | 19.4 / 6.5 |
@@ -260,7 +260,7 @@ Evaluated with `diarizers.evaluation.evaluate_der_jer` over full-recording `[0, 
 
 ### 3. CPU Memory & Speed (`Q4_K_M` GGUF via `llama.cpp`, `n_ctx=6144`)
 
-| DiarizationLM Model | `Q4_K_M` Size | Peak CPU RSS | CPU Speed (`32` threads) | Role |
+| DiarizationLM Model | `Q4_K_M` Size ⬇️ | Peak CPU RSS ⬇️ | CPU Speed (`32` threads) ⬆️ | Role |
 | :--- | :---: | :---: | :---: | :--- |
 | None (`acoustic-only`) | — | `< 2.0 GiB` | — | Real-time / low-RAM CPU |
 | **`DiarizationLM-Gemma-4-E4B-v2`** | 5.30 GB | `7.58 GiB` | `15.4 tok/s` | `profile="fast"` (16 GiB RAM / Spaces) |
@@ -505,7 +505,7 @@ bash run_tests.sh
 <details>
 <summary><b>Reference Comparison: DiarizationLM Models on USM + Turn-to-Diarize Frontend (211 Test Recordings)</b></summary>
 
-| Benchmark | Test Split | WER (%) | Baseline WDER (%) | `E4B-v2` (4B) WDER (%) | **`12B-v1` (12B) WDER (%)** |
+| Benchmark | Test Split | WER (%) ⬇️ | Baseline WDER (%) ⬇️ | `E4B-v2` (4B) WDER (%) ⬇️ | **`12B-v1` (12B) WDER (%) ⬇️** |
 | :--- | :--- | :---: | :---: | :---: | :---: |
 | **Fisher** | 172 sessions | 15.37 | 5.32 | 3.03 | **2.89** (`17.44%` cpWER) |
 | **CALLHOME** | 20 calls | 15.22 | 7.74 | 5.20 | **5.01** (`20.70%` cpWER) |
