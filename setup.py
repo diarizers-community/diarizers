@@ -9,6 +9,7 @@ with open("README.md", "r", encoding="utf-8") as fh:
 INSTALL_REQUIRES = [
     "numpy>=1.22.0",
     "scipy>=1.8.0",
+    "spectralcluster>=1.1.0",
     "soundfile>=0.12.0",
     "safetensors>=0.4.0",
     "torch>=2.0.0",

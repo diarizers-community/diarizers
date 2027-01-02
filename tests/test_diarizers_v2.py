@@ -499,6 +499,31 @@ class TestTurnToDiarizeAndHybridSCD(unittest.TestCase):
     self.assertEqual(int(labels[1]), int(labels[3]))
     self.assertEqual(int(labels[3]), int(labels[5]))
 
+    # Verify spectralcluster>=1.1.0 farfield VBx, proba/top-k, and enrollment.
+    centers = np.eye(3, 12, dtype=np.float32)
+    embs3 = np.vstack([
+        centers[0] + 0.04 * rng.normal(size=(20, 12)),
+        centers[1] + 0.04 * rng.normal(size=(20, 12)),
+        centers[2] + 0.04 * rng.normal(size=(20, 12)),
+    ]).astype(np.float32)
+    cl_ff = spectral.SpectralClusterer(
+        min_clusters=1, max_clusters=6, preset="diarization_farfield"
+    )
+    proba = cl_ff.predict_proba(embs3)
+    self.assertEqual(proba.shape, (60, 3))
+    tl, tp = cl_ff.predict_top_k(embs3, top_k=2, min_prob=0.25)
+    self.assertEqual(tl.shape, (60, 2))
+    self.assertEqual(tp.shape, (60, 2))
+
+    lbl_e, names = cl_ff.predict_with_enrollment(
+        embs3,
+        {"Alice": centers[0], "Absent": np.eye(12, dtype=np.float32)[9]},
+        enrollment_threshold=0.50,
+    )
+    self.assertEqual(lbl_e.shape, (60,))
+    self.assertIn("Alice", names.values())
+    self.assertNotIn("Absent", names.values())
+
   def test_whisper_scd_and_turn_to_diarize_end_to_end(self) -> None:
     wav = _make_two_speaker_wave(sr=16000, seg_sec=3.0, n_turns=4)  # 12s
     raw_scd = (

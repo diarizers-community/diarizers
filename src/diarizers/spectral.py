@@ -1,13 +1,18 @@
 """Clean-room Apache-2.0 Spectral Clustering engine for Speaker Diarization."""
 
-from collections.abc import Sequence
-from typing import Dict, List, Optional, Tuple
+from collections.abc import Mapping, Sequence
+from typing import Dict, List, Optional, Tuple, Union
 
 import numpy as np
 from scipy import optimize
 from scipy.cluster import hierarchy
 from scipy.ndimage import gaussian_filter
 from scipy.spatial import distance
+
+try:
+  import spectralcluster as _sc
+except ImportError:  # pragma: no cover
+  _sc = None  # type: ignore
 
 
 def compute_cosine_affinity(embeddings: np.ndarray) -> np.ndarray:
@@ -196,7 +201,15 @@ def _cosine_kmeans(
 
 
 class SpectralClusterer:
-  """Spectral clusterer using symmetric normalized Laplacian and eigengap."""
+  """Spectral clusterer backed by ``spectralcluster>=1.1.0`` presets.
+
+  Delegates clustering, 100% hard/soft Cannot-Link enforcement, pure-NumPy
+  VBx far-field refinement (``preset="diarization_farfield"``), large-scale
+  O(N*m) Sparse LSC (``preset="diarization_large"``), soft overlap posteriors
+  (``predict_proba`` / ``predict_top_k``), and enrolled anchor-speaker matching
+  (``predict_with_enrollment``) to the ``spectralcluster`` library while
+  retaining a clean-room fallback when ``preset="legacy"`` is requested.
+  """
 
   def __init__(
       self,
@@ -205,12 +218,43 @@ class SpectralClusterer:
       p_percentile: float = 0.50,
       gaussian_blur_sigma: float = 1.0,
       eigen_threshold: float = 0.45,
+      preset: str = "diarization",
   ):
     self.min_clusters = max(1, int(min_clusters))
     self.max_clusters = max(self.min_clusters, int(max_clusters))
     self.p_percentile = float(p_percentile)
     self.gaussian_blur_sigma = float(gaussian_blur_sigma)
     self.eigen_threshold = float(eigen_threshold)
+    self.preset = str(preset).lower().strip()
+
+  def _make_sc_backend(
+      self,
+      min_k: int,
+      max_k: int,
+      has_cl: bool = False,
+      cannot_link_penalty: float = 0.0,
+  ):
+    """Build a configured ``spectralcluster.SpectralClusterer`` instance."""
+    if (
+        _sc is None
+        or self.preset == "legacy"
+        or not hasattr(_sc.SpectralClusterer, "from_preset")
+    ):
+      return None
+    if has_cl:
+      p_key = (
+          "diarization_hard_constrained"
+          if cannot_link_penalty <= 0.0
+          else "diarization_constrained"
+      )
+    else:
+      p_key = self.preset
+    cl = _sc.SpectralClusterer.from_preset(
+        p_key, min_clusters=min_k, max_clusters=max_k
+    )
+    if min_k == max_k:
+      cl.fallback_options.spectral_min_embeddings = 2
+    return cl
 
   def estimate_num_clusters(
       self,
@@ -243,9 +287,11 @@ class SpectralClusterer:
       num_clusters: Optional[int] = None,
       cannot_link_pairs: Optional[Sequence[Tuple[int, int]]] = None,
       cannot_link_penalty: float = 0.0,
+      sample_weight: Optional[np.ndarray] = None,
   ) -> np.ndarray:
     """Predicts 0-indexed cluster labels, optionally with cannot-link pairs."""
-    n = embeddings.shape[0]
+    emb_arr = np.asarray(embeddings, dtype=np.float64)
+    n = emb_arr.shape[0]
     if n == 0:
       return np.array([], dtype=np.int32)
     if n == 1:
@@ -258,7 +304,32 @@ class SpectralClusterer:
     min_k = min(max(1, min_k), n)
     max_k = min(max(min_k, max_k), n)
 
-    affinity = compute_cosine_affinity(embeddings)
+    c_mat: Optional[np.ndarray] = None
+    has_valid_cl = False
+    if cannot_link_pairs:
+      c_mat = np.zeros((n, n), dtype=np.float64)
+      for pair in cannot_link_pairs:
+        i, j = int(pair[0]), int(pair[1])
+        if 0 <= i < n and 0 <= j < n and i != j:
+          c_mat[i, j] = -1.0
+          c_mat[j, i] = -1.0
+          has_valid_cl = True
+      if not has_valid_cl:
+        c_mat = None
+
+    backend = self._make_sc_backend(
+        min_k=min_k,
+        max_k=max_k,
+        has_cl=has_valid_cl,
+        cannot_link_penalty=cannot_link_penalty,
+    )
+    if backend is not None:
+      labels = backend.predict(
+          emb_arr, constraint_matrix=c_mat, sample_weight=sample_weight
+      )
+      return np.asarray(labels, dtype=np.int32)
+
+    affinity = compute_cosine_affinity(emb_arr)
     w_mat = refine_affinity_matrix(
         affinity,
         gaussian_blur_sigma=self.gaussian_blur_sigma,
@@ -290,9 +361,120 @@ class SpectralClusterer:
     labels = _cosine_kmeans(spectral_embs, n_clusters=k_opt)
     if cannot_link_pairs and k_opt >= 2:
       labels = enforce_cannot_link_labels(
-          embeddings, labels, cannot_link_pairs=cannot_link_pairs
+          emb_arr, labels, cannot_link_pairs=cannot_link_pairs
       )
     return labels
+
+  def predict_proba(
+      self,
+      embeddings: np.ndarray,
+      num_clusters: Optional[int] = None,
+      sample_weight: Optional[np.ndarray] = None,
+      temperature: float = 0.12,
+  ) -> np.ndarray:
+    """Returns calibrated per-sample cluster posteriors (spectralcluster 1.1).
+    """
+    emb_arr = np.asarray(embeddings, dtype=np.float64)
+    n = emb_arr.shape[0]
+    if n == 0:
+      return np.zeros((0, 0), dtype=np.float64)
+    min_k = min(
+        max(1, num_clusters if num_clusters is not None else self.min_clusters),
+        n,
+    )
+    max_k = min(
+        max(
+            min_k,
+            num_clusters if num_clusters is not None else self.max_clusters,
+        ),
+        n,
+    )
+    backend = self._make_sc_backend(min_k=min_k, max_k=max_k)
+    if backend is None or not hasattr(backend, "predict_proba"):
+      raise RuntimeError("predict_proba requires spectralcluster>=1.1.0")
+    return np.asarray(
+        backend.predict_proba(
+            emb_arr, sample_weight=sample_weight, temperature=temperature
+        ),
+        dtype=np.float64,
+    )
+
+  def predict_top_k(
+      self,
+      embeddings: np.ndarray,
+      top_k: int = 2,
+      min_prob: float = 0.0,
+      num_clusters: Optional[int] = None,
+      sample_weight: Optional[np.ndarray] = None,
+      temperature: float = 0.12,
+  ) -> Tuple[np.ndarray, np.ndarray]:
+    """Returns overlap-aware top-k speaker labels and probabilities."""
+    emb_arr = np.asarray(embeddings, dtype=np.float64)
+    n = emb_arr.shape[0]
+    if n == 0:
+      return (
+          np.zeros((0, 0), dtype=np.int32),
+          np.zeros((0, 0), dtype=np.float64),
+      )
+    min_k = min(
+        max(1, num_clusters if num_clusters is not None else self.min_clusters),
+        n,
+    )
+    max_k = min(
+        max(
+            min_k,
+            num_clusters if num_clusters is not None else self.max_clusters,
+        ),
+        n,
+    )
+    backend = self._make_sc_backend(min_k=min_k, max_k=max_k)
+    if backend is None or not hasattr(backend, "predict_top_k"):
+      raise RuntimeError("predict_top_k requires spectralcluster>=1.1.0")
+    tl, tp = backend.predict_top_k(
+        emb_arr,
+        top_k=top_k,
+        min_prob=min_prob,
+        sample_weight=sample_weight,
+        temperature=temperature,
+    )
+    return np.asarray(tl, dtype=np.int32), np.asarray(tp, dtype=np.float64)
+
+  def predict_with_enrollment(
+      self,
+      embeddings: np.ndarray,
+      enrollment_embeddings: Union[np.ndarray, Mapping[str, np.ndarray]],
+      enrollment_threshold: float = 0.50,
+      num_clusters: Optional[int] = None,
+      sample_weight: Optional[np.ndarray] = None,
+  ) -> Tuple[np.ndarray, Dict[int, str]]:
+    """Semi-supervised clustering with enrolled speaker voiceprints."""
+    emb_arr = np.asarray(embeddings, dtype=np.float64)
+    n = emb_arr.shape[0]
+    if n == 0:
+      return np.zeros((0,), dtype=np.int32), {}
+    min_k = min(
+        max(1, num_clusters if num_clusters is not None else self.min_clusters),
+        n,
+    )
+    max_k = min(
+        max(
+            min_k,
+            num_clusters if num_clusters is not None else self.max_clusters,
+        ),
+        n,
+    )
+    backend = self._make_sc_backend(min_k=min_k, max_k=max_k)
+    if backend is None or not hasattr(backend, "predict_with_enrollment"):
+      raise RuntimeError(
+          "predict_with_enrollment requires spectralcluster>=1.1.0"
+      )
+    labels, names = backend.predict_with_enrollment(
+        emb_arr,
+        enrollment_embeddings,
+        enrollment_threshold=enrollment_threshold,
+        sample_weight=sample_weight,
+    )
+    return np.asarray(labels, dtype=np.int32), dict(names)
 
 
 def l2_normalize_rows(embeddings: np.ndarray) -> np.ndarray:
